@@ -2,10 +2,11 @@
 name: market-research
 description: Research products, competitors and technologies from public web sources and store the study in the repository knowledge base — every analysed page captured as Markdown with screenshots under kb/research/<date>_<slug>/raw/, conclusions as entities, concepts and a report under kb/wiki/. Covers feature and technology matrices, UX/UI patterns, positioning and reviews, pricing, JTBD and customer journey maps, and multi-agent market maps. Use when the user asks to research, benchmark, compare or analyse competitors, alternatives, a market, UX references or a technology choice.
 license: MIT
-compatibility: Needs the surf browser CLI connected to Chrome/Chromium and Python 3.9+; kb-bootstrap and qmd are optional (validation, search).
+compatibility: Python 3.9+; Surf with Chrome/Chromium is optional for web capture. kb-bootstrap and qmd are optional (validation, search).
 metadata:
   author: ozand
   version: "2.0"
+  updated: '2026-11-15'
 ---
 
 # market-research
@@ -67,25 +68,29 @@ If kb-bootstrap is not installed, verify `git remote -v` and `gh repo view` by h
 
 A local-only study may stop after its files are reviewed in the owning working tree; no
 commit or push cadence is required. If selected captures are to be retained as tracked
-repository content, use the separate explicit Git-retention step below. This is not a local
-capture importer: collection still uses the existing Surf workflow unless the user supplies
-already saved material through another explicitly authorized process. Do not imply that
-local review proves source eligibility, completeness, screenshot provenance, or cross-study
-identity.
+repository content, use the separate explicit Git-retention step below. For supplied local
+text, use the separate [local capture recipe](references/local-capture.md); for web
+collection, use the Surf workflow below. Local review does not prove source eligibility,
+completeness, screenshot provenance, or cross-study identity.
 
 Copy this checklist into your notes and tick it off:
 
-- [ ] 0. Look up what is known: `qmd search "<topic>" -c <project>-wiki` (collection names
-      are in `qmd/collections/*.yaml`) or `grep -ril "<topic>" kb/wiki`. Extend existing
+- [ ] 0. Look up what is known: use `qmd search "<topic>" -c <project>-wiki` only when QMD
+      retrieval is configured, selected, and authorized (collection names are in
+      `qmd/collections/*.yaml`); otherwise use `grep -ril "<topic>" kb/wiki`. Extend existing
       studies, entities and concepts instead of duplicating them. No `kb/wiki/`? Run
       `kb-bootstrap --type single` or create `kb/research/` and `kb/wiki/{entities,concepts,reports}/`.
 - [ ] 1. Brief: `python3 SKILL_DIR/scripts/new_research.py <slug> --title "<title>" --issue <url>`,
       then fill it (template: [assets/brief-template.md](assets/brief-template.md)). Pick
       the dimensions the question needs — not all of them every time.
-- [ ] 2. Find sources: read [references/sources.md](references/sources.md) once per study.
-      Discover real articles with `python3 SKILL_DIR/scripts/find_links.py <site-or-search-url> --match <kw,kw> --window-id <id>`.
-- [ ] 3. Capture every page you will rely on:
-      `python3 SKILL_DIR/scripts/capture_page.py kb/research/<folder> <url> --entity <slug> --window-id <id> --images <N> --by "<agent>"`
+- [ ] 2. Find sources: for web research, read [references/sources.md](references/sources.md)
+      once per study and discover real articles with
+      `python3 SKILL_DIR/scripts/find_links.py <site-or-search-url> --match <kw,kw> --window-id <id>`.
+      For supplied local text, skip web discovery and follow the [local capture recipe](references/local-capture.md).
+- [ ] 3. Capture every page you will rely on: for web pages, use
+      `python3 SKILL_DIR/scripts/capture_page.py kb/research/<folder> <url> --entity <slug> --window-id <id> --images <N> --by "<agent>"`.
+      For supplied local text, follow the [local capture recipe](references/local-capture.md)
+      when local handling is authorized.
 - [ ] 4. Analyse per dimension — load only the references the brief needs:
       feature matrix → [references/feature-matrix.md](references/feature-matrix.md);
       technology, platforms, pricing → [references/technology.md](references/technology.md);
@@ -96,10 +101,22 @@ Copy this checklist into your notes and tick it off:
       [references/formats.md](references/formats.md), report skeleton in
       [assets/report-template.md](assets/report-template.md). Add new docs to `kb/wiki/index.md`.
 - [ ] 6. Ground every claim (below).
-- [ ] 7. Check: `python3 SKILL_DIR/scripts/check_research.py kb/research/<folder>` → `OK`, then
-      `kb-bootstrap validate --dir kb --project-root .` (0 errors) and `qmd update` if configured.
-      Every `WARN` is unfinished work; if it cannot be fixed, say why in the report's Limitations.
-      Re-read the brief's done-criteria and confirm each one.
+- [ ] 7. Check the study:
+      `python3 SKILL_DIR/scripts/check_research.py kb/research/<folder> --skip-validate` →
+      require exit 0 and final `OK`; `PROBLEM` or a failed checker blocks completion. Add
+      `--min-screenshots 0` only for a non-UX study; keep the default screenshot threshold when
+      UX evidence is in scope and meet the brief's real-UI screenshot criteria. The command may
+      print `OK` and `WARN` together: `OK` does not erase warnings. Resolve each `WARN`, or if
+      unresolved, say why in the report's Limitations. The `--skip-validate` flag suppresses
+      this script's optional legacy combined validation; it
+      does not skip the study checks. This checks required files, links, and RawCapture metadata
+      markers, not complete schema compliance, source completeness, or semantic correctness.
+      If `kb-bootstrap` is available, separately run `kb-bootstrap validate-core --dir kb`
+      and any required consumer-owned checks; if unavailable, report universal validation as
+      `NOT RUN`. QMD retrieval or index maintenance is separate and optional: do it only when
+      explicitly selected and authorized, following the [QMD operator guide](../qmd-operator/SKILL.md).
+      Do not run `qmd update` merely because QMD is configured; it may update more than one
+      collection in the selected index. Re-read the brief's done-criteria and confirm each one.
 - [ ] 8. Retain the selected captures in the owning repository. Before claiming delivery,
       select the exact existing `raw/*.md` capture paths and any existing provenance files
       required by the study; verify their repository-relative paths and current bytes. Do not
@@ -127,19 +144,22 @@ Several agents on one market map, or one study split by product area? Read
 
 ## Ground every claim
 
-Write only what captured raw pages say. Reviews of real studies found invented thresholds,
+Write only what captured raw pages support. Reviews of real studies found invented thresholds,
 feature and plan names, export formats and statistics that no raw file contained — the
 model "knew" them. For every fact in the summary, every ✅ cell, every number, every
-product card:
+product card, use `grep_claim.py` to locate candidate passages:
 
 ```bash
 python3 SKILL_DIR/scripts/grep_claim.py kb/research/<folder> "<key term>" [--raw 019,020]
 ```
 
-Found on a page with a screenshot of it → ✅ (UI); found in text → ✅ (docs), wording
-close to the source; `NOT FOUND` → delete it, move it to Limitations as a hypothesis, or
-capture a page that states it. Claims about the user's own product are checked in its code
-or docs, not taken from the brief.
+A keyword hit is only a navigation aid, not a support verdict. Read the cited source in
+context, including negation, scope, and applicability, before stating the claim; for a UI
+claim, inspect the actual screenshot. A miss means only that the searched terms were not
+found in the selected captures, not that the feature or claim is absent. If captured sources
+do not support the wording, do not state it as fact: remove it, record it in Limitations as
+an unverified hypothesis, or capture a source that supports it. Claims about the user's own
+product are checked in its code or docs, not taken from the brief.
 
 ## Gotchas
 

@@ -92,18 +92,43 @@ def test_generated_wiki_guidance_marks_universal_conformance_not_run():
         target = Path(tmp) / "consumer"
         with patch("sys.argv", ["kb-bootstrap", "--target", str(target)]):
             assert main() is None
-        skill = (target / ".agents/skills/kb-wiki-builder/SKILL.md").read_text(encoding="utf-8")
+        skill_path = target / ".agents/skills/kb-wiki-builder/SKILL.md"
+        skill = skill_path.read_text(encoding="utf-8")
+        legacy_guide = (skill_path.parent / "../qmd-operator/SKILL.md").resolve()
+        assert legacy_guide.is_file()
+
+        core_target = Path(tmp) / "core-only"
+        with patch("sys.argv", ["kb-bootstrap", "--target", str(core_target), "--core-only"]):
+            assert main() == 0
+        core_skill_path = core_target / ".agents/skills/kb-wiki-builder/SKILL.md"
+        core_skill = core_skill_path.read_text(encoding="utf-8")
+        core_guide = (core_skill_path.parent / "../qmd-operator/SKILL.md").resolve()
+        assert not core_guide.exists()
 
     assert "ordinary local file-based work without QMD retrieval/indexing" in skill
+    assert "Read the explicitly selected target source directly from its local file" in skill
+    assert "does not require QMD or context-mode" in skill
     assert "kb-bootstrap validate-core --dir kb" in skill
     assert "local profile/provenance/graph checks only" in skill
     assert "consumer policy compliance or publication readiness" in skill
-    assert "Report QMD retrieval/index checks as **NOT RUN** unless the selected QMD registration, update, and search checks were actually performed and their evidence recorded" in skill
+    assert "Report each selected QMD action—search, registration, and index update—separately as **PASS**, **FAIL**, or **NOT RUN** according to what actually happened" in skill
     assert "A successful legacy `validate` does not establish QMD runtime/index readiness" in skill
     assert "Report universal kb-bootstrap conformance as **NOT RUN** unless `kb-bootstrap validate --dir kb --project-root .` actually ran; report its actual pass/fail independently" in skill
-    assert "If QMD retrieval/indexing is selected" in skill
+    assert "If QMD retrieval is selected and authorized" in skill
+    assert "Search does not by itself authorize collection registration or index maintenance" in skill
+    assert "Register or update only when QMD maintenance is separately selected and authorized" in skill
+    assert "Report each selected QMD action—search, registration, and index update—separately as **PASS**, **FAIL**, or **NOT RUN**" in skill
+    assert "Use **NOT RUN** only for an action not performed" in skill
+    assert "a successful selected search remains a search result" in skill
+    assert "Do not claim index freshness unless the required registration and update evidence was recorded" in skill
+    assert "../qmd-operator/SKILL.md" in skill
+    assert "installed sibling `../qmd-operator/SKILL.md` when present" in skill
+    assert "[upstream guide](https://github.com/ozand/kb-bootstrap/blob/main/kb_bootstrap/templates/skills/qmd-operator/SKILL.md) otherwise" in skill
+    assert "not a prerequisite for local work" in skill
+    assert "installed sibling `../qmd-operator/SKILL.md` when present" in core_skill
+    assert "[upstream guide](https://github.com/ozand/kb-bootstrap/blob/main/kb_bootstrap/templates/skills/qmd-operator/SKILL.md) otherwise" in core_skill
+    assert "not a prerequisite for local work" in core_skill
     assert "qmd update" in skill
-    assert "smoke-search both `<project>-wiki` and `<project>-raw`" in skill
     assert "configured but broken selected QMD workflow is a failure" in skill
     assert "initialization retain their existing QMD declaration requirements" in skill
     assert "Core validation does not authorize skipping required consumer checks" in skill

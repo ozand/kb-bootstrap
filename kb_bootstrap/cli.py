@@ -15,6 +15,7 @@ from .qmd_validator import validate_qmd_collections
 from .qmd_names import project_slug
 from .qmd_search import search_qmd
 from .local_retrieval import search_local, read_local
+from .lesson_search import search_lessons
 from .qmd_adapter import search_qmd_bounded
 from .repository_doctor import inspect_repository
 from .completion_validator import validate_completion
@@ -31,6 +32,17 @@ from .gliner_inspect import inspect_gliner_environment
 from .gliner_checkpoint import verify_checkpoint
 from .agents_governance import update_agents_file
 from .scaffold_repeat import preflight as scaffold_preflight
+
+
+def _print_init_path_message(message: str, stream=None) -> None:
+    """Print human-facing init paths safely without changing the filesystem path."""
+    stream = sys.stdout if stream is None else stream
+    encoding = stream.encoding or "utf-8"
+    try:
+        message.encode(encoding)
+    except UnicodeEncodeError:
+        message = message.encode(encoding, errors="backslashreplace").decode(encoding)
+    print(message, file=stream)
 from . import __version__
 
 def create_dirs(base_path: Path, dirs: list):
@@ -195,6 +207,10 @@ def main():
         help="Generate an opt-in project-local lessons store and routing contract",
     )
     subparsers = parser.add_subparsers(dest="command")
+    preview_parser = subparsers.add_parser("preview", help="Read-only preview of expected scaffold files")
+    preview_parser.add_argument("--target", required=True, help="Explicit target root to inspect")
+    preview_parser.add_argument("--type", choices=["single", "umbrella"], default="single")
+    preview_parser.add_argument("--core-only", action="store_true", help="Select the ADR-039 core-only inventory")
     validate_parser = subparsers.add_parser(
         "validate", help="Validate Markdown links and QMD collection configuration"
     )
@@ -281,6 +297,13 @@ def main():
     search_local_parser.add_argument("query")
     search_local_parser.add_argument("--dir", required=True, help="Explicit canonical root")
     search_local_parser.add_argument("--limit", type=int, default=10)
+    lesson_search_parser = subparsers.add_parser(
+        "search-lessons", help="Search one explicitly configured lesson Markdown store"
+    )
+    lesson_search_parser.add_argument("query")
+    lesson_search_parser.add_argument("--project-root", required=True)
+    lesson_search_parser.add_argument("--store", required=True, choices=["local", "shared"])
+    lesson_search_parser.add_argument("--limit", type=int, default=10)
     read_local_parser = subparsers.add_parser(
         "read-local", help="Read a bounded canonical Markdown file without QMD"
     )
@@ -403,10 +426,19 @@ def main():
     raw_args = sys.argv[1:]
     preliminary_args, unknown_args = parser.parse_known_args(raw_args)
     if (preliminary_args.core_only or "--core-only" in raw_args) and (
-        preliminary_args.command or "--core-only" in unknown_args
+        (preliminary_args.command and preliminary_args.command != "preview")
+        or "--core-only" in unknown_args
     ):
         parser.error("--core-only is initialization-only")
     args = parser.parse_args(raw_args)
+    if args.command == "preview" and args.target == "":
+        parser.error("preview --target must not be empty")
+
+    if args.command == "preview":
+        from .scaffold_preview import preview as scaffold_preview
+        report, status = scaffold_preview(args.target, Path(__file__).parent, args.type, args.core_only)
+        print(report)
+        return status
 
     if args.command in ("validate", "validate-core"):
         print(f"Validator: kb-bootstrap {__version__}")
@@ -559,6 +591,11 @@ def main():
         print(report)
         return 0 if is_valid else 1
 
+    if args.command == "search-lessons":
+        report, code = search_lessons(args.query, args.project_root, args.store, args.limit)
+        _print_local_json(report)
+        return code
+
     if args.command == "lesson-lookup":
         config_path = Path(args.config).resolve()
         try:
@@ -621,7 +658,7 @@ def main():
         print(guard_report)
         return 0
     target = Path(os.path.abspath(os.fspath(target)))
-    print(f"Initializing {args.type} Knowledge Base in {target}...")
+    _print_init_path_message(f"Initializing {args.type} Knowledge Base in {target}...")
     try:
         # Create the always-available read-only and wiki skill directories.
         create_dirs(target, [
@@ -718,7 +755,7 @@ def main():
             print("Enabled project-local lessons: kb/lessons/, lesson-stores.json")
             installed_skills += ", plus kb-capture"
 
-        print(f"Success! Agent skills {installed_skills} installed to {target / '.agents/skills/'}")
+        _print_init_path_message(f"Success! Agent skills {installed_skills} installed to {target / '.agents/skills/'}")
     except (OSError, UnicodeError):
         print("RESULT: BLOCKED (first initialization incomplete; owned files may remain; inspect managed paths before retry)")
         return 1

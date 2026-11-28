@@ -13,7 +13,7 @@ import shutil
 from unittest.mock import patch
 
 from kb_bootstrap.cli import main
-from kb_bootstrap.scaffold_repeat import preflight, qmd_payloads, _inventory_files
+from kb_bootstrap.scaffold_repeat import preflight, qmd_payloads, _inventory_files, _classify_file
 from kb_bootstrap.qmd_names import project_slug
 
 
@@ -102,6 +102,29 @@ class ScaffoldRepeatTests(unittest.TestCase):
         self.assertEqual(expected["qmd.json"], config.replace("\n", os.linesep).encode())
         self.assertEqual(expected["qmd/collections/wiki.yaml"], wiki.replace("\n", os.linesep).encode())
         self.assertEqual(expected["qmd/collections/raw.yaml"], raw.replace("\n", os.linesep).encode())
+
+    def test_file_growth_during_comparison_is_bounded_and_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "expected"
+            path.write_bytes(b"abcd")
+            original_open = os.open
+            original_read = os.read
+            requests = []
+            returned = []
+            def grow_during_read(fd, size):
+                requests.append(size)
+                data = original_read(fd, size)
+                returned.append(len(data))
+                if len(returned) == 1:
+                    with path.open("ab") as output:
+                        output.write(b"efgh")
+                return data
+            with patch("kb_bootstrap.scaffold_repeat.os.read", side_effect=grow_during_read):
+                state = _classify_file(root, "expected", b"abcd")
+            self.assertEqual(state, "unavailable")
+            self.assertLessEqual(sum(returned), len(b"abcd"))
+            self.assertTrue(all(size <= len(b"abcd") for size in requests))
 
     def test_inventory_uses_all_packaged_files(self):
         mapping = _inventory_files(self.package)
@@ -287,21 +310,31 @@ class ScaffoldRepeatTests(unittest.TestCase):
     def test_reparse_lesson_artifact_blocks_before_registry_read(self):
         from kb_bootstrap.project_lesson_enablement import inspect_project_lessons
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "consumer"
+            root = Path(tmp).resolve() / "consumer"
             self.assertIsNone(self.run_cli("--target", str(root), "--with-project-lessons"))
             module = __import__("kb_bootstrap.project_lesson_enablement", fromlist=["os"])
             real_lstat = module.os.lstat
+            lesson_root = root / "kb/lessons"
+            hook_hits = 0
+            matched_paths = []
+
             def reparse_lstat(path):
+                nonlocal hook_hits
                 details = real_lstat(path)
-                if Path(path) == root / "kb/lessons":
+                if Path(path) == lesson_root:
+                    hook_hits += 1
+                    matched_paths.append(Path(path))
                     from types import SimpleNamespace
                     details = SimpleNamespace(**{name: getattr(details, name) for name in dir(details)
                                                  if name.startswith("st_")})
                     details.st_file_attributes = 0x400
                 return details
+
             with patch.object(module.os, "lstat", side_effect=reparse_lstat), \
                  patch("kb_bootstrap.project_lesson_enablement.validate_project_registry", side_effect=AssertionError("must not read")):
                 state, _ = inspect_project_lessons(root, self.package, require_initialized=False)
+            self.assertGreaterEqual(hook_hits, 1, "reparse metadata injection hook did not match")
+            self.assertTrue(all(path == lesson_root for path in matched_paths))
             self.assertEqual(state, "blocked")
 
     def test_lesson_diagnostic_does_not_echo_malicious_id(self):

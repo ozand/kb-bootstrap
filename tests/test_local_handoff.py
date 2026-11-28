@@ -1,12 +1,14 @@
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from kb_bootstrap.local_handoff import check_record, load_record, save_record
+from kb_bootstrap.local_handoff import MAX_BYTES, check_record, load_record, save_record
 
 
 def make_record():
@@ -139,6 +141,150 @@ class LocalHandoffTests(unittest.TestCase):
         self.assertIn(("output:b", "same", "acceptance", "evidence:b"), calls)
         self.assertEqual(len([x for x in calls if x[2] == "acceptance"]), 2)
 
+    def test_check_revalidates_output_and_acceptance_without_changing_history(self):
+        from kb_bootstrap.local_handoff import _digest, _validate
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            accepted_output = root / "accepted-output.txt"
+            stable_output = root / "stable-output.txt"
+            required_evidence = root / "required-evidence.txt"
+            acceptance_evidence = root / "acceptance.json"
+            accepted_output.write_bytes(b"accepted output revision 1\n")
+            stable_output.write_bytes(b"unrelated stable output\n")
+            required_evidence.write_bytes(b"required evidence revision 1\n")
+            accepted_revision = hashlib.sha256(accepted_output.read_bytes()).hexdigest()
+            stable_revision = hashlib.sha256(stable_output.read_bytes()).hexdigest()
+            required_revision = hashlib.sha256(required_evidence.read_bytes()).hexdigest()
+            acceptance_ref = "evidence:acceptance-a"
+
+            def write_acceptance(status="accepted"):
+                acceptance_evidence.write_text(json.dumps({
+                    "status": status, "output_ref": "output:accepted-a",
+                    "output_revision": accepted_revision,
+                }, separators=(",", ":")), encoding="utf-8")
+
+            write_acceptance()
+            accepted_pair = {"ref": "output:accepted-a", "revision": accepted_revision}
+            required_pair = {"ref": "evidence:required-a", "revision": required_revision,
+                             "kind": "quality"}
+            observed_required = {"ref": required_pair["ref"], "revision": required_revision,
+                                 "result": "passed"}
+            observed_acceptance = {"ref": accepted_pair["ref"], "revision": accepted_revision,
+                                  "result": "passed"}
+
+            def completed_step(step_id, output, *, evidence=()):
+                outputs = [dict(output)]
+                required = [dict(item) for item in evidence]
+                observed = [dict(observed_required)] if required else []
+                if output["ref"] == accepted_pair["ref"]:
+                    observed.append(dict(observed_acceptance))
+                attempt = {"attempt_id": step_id + "-attempt", "input_revisions": [],
+                           "output_revisions": outputs, "required_evidence": required,
+                           "observed_evidence": observed, "state": "complete",
+                           "observed_at": "synthetic"}
+                return {"step_id": step_id, "intent": "verify synthetic output",
+                        "input_revisions": [], "state": "complete",
+                        "output_revisions": outputs, "required_evidence": required,
+                        "observed_evidence": observed, "blocker": None, "next_step": None,
+                        "attempts": [attempt], "current_resumability": "none"}
+
+            record = make_record()
+            record["outputs"] = [
+                {"ref": accepted_pair["ref"], "revision": accepted_revision,
+                 "standing": "accepted", "acceptance_evidence_ref": acceptance_ref},
+                {"ref": "output:stable", "revision": stable_revision,
+                 "standing": "provisional", "acceptance_evidence_ref": None},
+            ]
+            record["steps"] = [
+                completed_step("accepted-step", accepted_pair, evidence=[required_pair]),
+                completed_step("unrelated-step", {"ref": "output:stable", "revision": stable_revision}),
+            ]
+            record["result_id"] = _digest(record)
+            self.assertIsNone(_validate(record), _validate(record))
+            record_path = root / "handoff.json"
+            created = save_record(record_path, record, permission=True)
+            self.assertEqual(created["status"], "created")
+            original = load_record(record_path)["record"]
+            original_bytes = record_path.read_bytes()
+            original_snapshot = json.loads(json.dumps(original))
+            original_history = [(step["step_id"], step["attempts"], step["state"])
+                                for step in original["steps"]]
+
+            cases = (
+                ("baseline", None, None, "none", "complete", "passed", "passed", "passed"),
+                ("changed-output", "changed-output", None, "blocked", "blocked", "mismatch", "passed", "passed"),
+                ("missing-output", "missing-output", None, "blocked", "blocked", "missing", "passed", "passed"),
+                ("revoked-acceptance", None, "revoked", "blocked", "blocked", "passed", "passed", "revoked"),
+                ("required-check-unavailable", None, None, "revalidation-required", "partial", "passed", "unavailable", "passed"),
+            )
+            for (name, output_change, acceptance_status, expected_current, expected_study,
+                 expected_output_status, expected_required_status, expected_acceptance_status) in cases:
+                with self.subTest(case=name):
+                    accepted_output.write_bytes(b"accepted output revision 1\n")
+                    write_acceptance()
+                    if output_change == "changed-output":
+                        accepted_output.write_bytes(b"accepted output revision 2\n")
+                    elif output_change == "missing-output":
+                        accepted_output.unlink()
+                    if acceptance_status == "revoked":
+                        write_acceptance("revoked")
+
+                    calls = []
+                    def checker(ref, revision, kind, *, acceptance_evidence_ref=None):
+                        calls.append((ref, revision, kind, acceptance_evidence_ref))
+                        if kind == "output":
+                            path = {"output:accepted-a": accepted_output,
+                                    "output:stable": stable_output}.get(ref)
+                            if path is None or not path.exists():
+                                return {"status": "missing"}
+                            return {"status": "passed" if hashlib.sha256(path.read_bytes()).hexdigest() == revision else "mismatch"}
+                        if kind == "required:quality":
+                            if name == "required-check-unavailable":
+                                return {"status": "unavailable"}
+                            if not required_evidence.exists():
+                                return {"status": "missing"}
+                            return {"status": "passed" if hashlib.sha256(required_evidence.read_bytes()).hexdigest() == revision else "mismatch"}
+                        if kind == "acceptance":
+                            if acceptance_evidence_ref != acceptance_ref or not acceptance_evidence.exists():
+                                return {"status": "missing"}
+                            evidence = json.loads(acceptance_evidence.read_text(encoding="utf-8"))
+                            if evidence["status"] == "revoked":
+                                return {"status": "revoked"}
+                            if (evidence["output_ref"], evidence["output_revision"]) != (ref, revision):
+                                return {"status": "mismatch"}
+                            return {"status": "passed"}
+                        return {"status": "mismatch"}
+
+                    checked = check_record(original, checker)
+                    accepted = checked["steps"][0]
+                    unrelated = checked["steps"][1]
+                    self.assertEqual(accepted["historical_state"], "complete")
+                    self.assertEqual(accepted["current_resumability"], expected_current)
+                    self.assertEqual(unrelated["historical_state"], "complete")
+                    self.assertEqual(unrelated["current_resumability"], "none")
+                    self.assertEqual(checked["study_state"], expected_study)
+                    self.assertEqual(calls, [
+                        ("output:accepted-a", accepted_revision, "output", None),
+                        ("evidence:required-a", required_revision, "required:quality", None),
+                        ("output:stable", stable_revision, "output", None),
+                        ("output:accepted-a", accepted_revision, "acceptance", acceptance_ref),
+                    ])
+                    self.assertEqual(original, original_snapshot)
+                    self.assertEqual(original, load_record(record_path)["record"])
+                    self.assertEqual(record_path.read_bytes(), original_bytes)
+                    self.assertEqual([(step["step_id"], step["attempts"], step["state"])
+                                      for step in original["steps"]], original_history)
+                    self.assertEqual(original["revision"], 1)
+                    self.assertEqual(original["result_id"], created["result_id"])
+                    evidence_status = {(item["ref"], item["kind"]): item["status"]
+                                       for item in accepted["evidence"]}
+                    self.assertEqual(evidence_status[("output:accepted-a", "output")], expected_output_status)
+                    self.assertEqual(evidence_status[("evidence:required-a", "required:quality")],
+                                     expected_required_status)
+                    self.assertEqual(evidence_status[("output:accepted-a", "acceptance")],
+                                     expected_acceptance_status)
+
     def test_check_preserves_complete_history_but_derives_current_state(self):
         record = make_record()
         record["materials"] = [{"ref": "source:a", "revision": "r1", "observation": "read",
@@ -158,6 +304,65 @@ class LocalHandoffTests(unittest.TestCase):
         self.assertEqual(result["steps"][0]["historical_state"], "complete")
         self.assertEqual(result["steps"][0]["current_resumability"], "revalidation-required")
         self.assertEqual(record, original)
+
+    def test_save_rejects_oversize_payload_before_target_io(self):
+        import kb_bootstrap.local_handoff as module
+
+        exact = make_record()
+        exact["objective"] = "x"
+        exact["steps"] = [{
+            "step_id": f"budget-{n}", "intent": "size-boundary", "input_revisions": [],
+            "state": "pending", "output_revisions": [], "required_evidence": [],
+            "observed_evidence": [], "blocker": None, "next_step": None,
+            "attempts": [], "current_resumability": "ready",
+        } for n in range(15)]
+
+        def wire_size(record):
+            value = dict(record)
+            value.pop("result_id", None)
+            digest = hashlib.sha256(json.dumps(value, ensure_ascii=False,
+                separators=(",", ":")).encode("utf-8")).hexdigest()
+            value["result_id"] = digest
+            return len(json.dumps(value, ensure_ascii=False,
+                separators=(",", ":")).encode("utf-8")) + 1
+
+        evidence_count = 913  # Diagnostic: the prior incremental builder first entered the padding window here.
+        for index in range(evidence_count):
+            exact["steps"][index % len(exact["steps"])]["required_evidence"].append({
+                "ref": str(index) + "é" * 250, "revision": '"' * 300, "kind": "check",
+            })
+        gap = MAX_BYTES - wire_size(exact)
+        self.assertGreaterEqual(gap, 0)
+        self.assertLess(gap, 1200)
+        exact["objective"] += "x" * gap
+        self.assertEqual(wire_size(exact), MAX_BYTES)
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "record.json"
+            created = save_record(target, exact, permission=True)
+            self.assertEqual(created["status"], "created")
+            baseline = target.read_bytes()
+            self.assertEqual(len(baseline), MAX_BYTES)
+            self.assertEqual(wire_size(load_record(target)["record"]), MAX_BYTES)
+
+            over_create = dict(exact, objective=exact["objective"] + "x")
+            over_replace = dict(over_create, revision=2)
+            self.assertEqual(wire_size(over_create), MAX_BYTES + 1)
+            self.assertEqual(wire_size(over_replace), MAX_BYTES + 1)
+            denied = save_record(target, over_create, permission=False)
+            self.assertEqual(denied["status"], "denied")
+            with patch.object(module, "_reparse", side_effect=AssertionError("target inspected")), \
+                 patch.object(module, "_exclusive_writer", side_effect=AssertionError("destination locked")), \
+                 patch.object(module.os, "lstat", side_effect=AssertionError("filesystem inspected")), \
+                 patch.object(module.tempfile, "mkstemp", side_effect=AssertionError("temporary file created")):
+                rejected_create = save_record(Path(folder) / "new.json", over_create, permission=True)
+                rejected_replace = save_record(target, over_replace,
+                    expected_record_id=created["record"]["record_id"], expected_revision=1,
+                    expected_result_id=created["result_id"], permission=True)
+            self.assertEqual(rejected_create["status"], "invalid")
+            self.assertEqual(rejected_replace["status"], "invalid")
+            self.assertEqual(target.read_bytes(), baseline)
+            self.assertFalse((Path(folder) / "new.json").exists())
 
     def test_save_failure_outcomes_preserve_or_report_unknown(self):
         import kb_bootstrap.local_handoff as module
@@ -217,6 +422,93 @@ class LocalHandoffTests(unittest.TestCase):
         posix_imports = {alias.name for node in ast.walk(branch.orelse[0]) if isinstance(node, ast.Import) for alias in node.names}
         self.assertIn("msvcrt", windows_imports)
         self.assertIn("fcntl", posix_imports)
+
+    def test_fresh_process_revalidates_explicit_source_without_rewriting_history(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            record_path = root / "handoff.json"
+            source_path = root / "source.txt"
+            source_path.write_bytes(b"synthetic source revision one\n")
+            source_revision = hashlib.sha256(source_path.read_bytes()).hexdigest()
+            record = make_record()
+            record["materials"] = [{"ref": "source:a", "revision": source_revision,
+                                    "observation": "read", "observed_scope": "whole",
+                                    "unread_remainder": "", "analysis": "analyzed",
+                                    "analyzed_scope": "whole", "unanalyzed_remainder": ""}]
+            pair = {"ref": "source:a", "revision": source_revision}
+            observed = {"ref": "source:a", "revision": source_revision, "result": "passed"}
+            attempt = {"attempt_id": "complete-1", "input_revisions": [pair],
+                       "output_revisions": [], "required_evidence": [],
+                       "observed_evidence": [observed], "state": "complete",
+                       "observed_at": "synthetic"}
+            record["steps"] = [{"step_id": "step-1", "intent": "check synthetic source",
+                                "input_revisions": [pair], "state": "complete",
+                                "output_revisions": [], "required_evidence": [],
+                                "observed_evidence": [observed], "blocker": None,
+                                "next_step": None, "attempts": [attempt],
+                                "current_resumability": "none"}]
+            created = save_record(record_path, record, permission=True)
+            self.assertEqual(created["status"], "created")
+            initial_bytes = record_path.read_bytes()
+            initial_record = load_record(record_path)["record"]
+
+            child = """
+import hashlib, json, sys
+from pathlib import Path
+from kb_bootstrap.local_handoff import check_record, load_record
+record_path, source_path = map(Path, sys.argv[1:3])
+loaded = load_record(record_path)
+if loaded["status"] != "loaded":
+    raise SystemExit("record did not load")
+record = loaded["record"]
+calls = []
+def checker(ref, revision, kind, *, acceptance_evidence_ref=None):
+    calls.append((ref, revision, kind, acceptance_evidence_ref))
+    if (ref, kind, acceptance_evidence_ref) != ("source:a", "input", None):
+        return {"status": "mismatch"}
+    try:
+        current = hashlib.sha256(source_path.read_bytes()).hexdigest()
+    except OSError:
+        return {"status": "missing"}
+    return {"status": "passed" if current == revision else "mismatch"}
+checked = check_record(record, checker)
+print(json.dumps({"result_id": record["result_id"], "revision": record["revision"],
+                  "checked": checked, "calls": calls}, sort_keys=True))
+"""
+            project_root = Path(__file__).resolve().parents[1]
+
+            def check_in_fresh_process():
+                try:
+                    completed = subprocess.run(
+                        [sys.executable, "-c", child, str(record_path), str(source_path)],
+                        cwd=project_root, capture_output=True, text=True, timeout=30, check=True)
+                except subprocess.TimeoutExpired as exc:
+                    self.fail("fresh-process handoff check timed out: %s" % exc)
+                return json.loads(completed.stdout)
+
+            exact_call = ["source:a", source_revision, "input", None]
+            unchanged = check_in_fresh_process()
+            self.assertEqual(unchanged["calls"], [exact_call])
+            self.assertEqual(unchanged["checked"]["study_state"], "complete")
+            self.assertEqual(unchanged["checked"]["steps"][0]["historical_state"], "complete")
+            self.assertEqual(unchanged["checked"]["steps"][0]["current_resumability"], "none")
+            self.assertEqual(source_path.read_bytes(), b"synthetic source revision one\n")
+            self.assertEqual(record_path.read_bytes(), initial_bytes)
+
+            source_path.write_bytes(b"synthetic source revision two\n")
+            changed_source = source_path.read_bytes()
+            changed = check_in_fresh_process()
+            self.assertEqual(changed["calls"], [exact_call])
+            self.assertEqual(changed["checked"]["study_state"], "blocked")
+            self.assertEqual(changed["checked"]["steps"][0]["historical_state"], "complete")
+            self.assertEqual(changed["checked"]["steps"][0]["current_resumability"], "blocked")
+            self.assertEqual(changed["checked"]["steps"][0]["evidence"][0]["status"], "mismatch")
+            self.assertEqual(source_path.read_bytes(), changed_source)
+            self.assertEqual(record_path.read_bytes(), initial_bytes)
+            stored = load_record(record_path)["record"]
+            self.assertEqual((changed["revision"], changed["result_id"]),
+                             (initial_record["revision"], initial_record["result_id"]))
+            self.assertEqual(stored["steps"][0]["attempts"], initial_record["steps"][0]["attempts"])
 
     def test_two_process_same_baseline_has_one_winner(self):
         import multiprocessing

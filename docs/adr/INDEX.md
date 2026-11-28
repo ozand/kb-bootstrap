@@ -44,3 +44,18 @@ Coordinator delegation, ADR decision attribution, and independent review follow 
 | ADR-038 | Propose a bounded local JSON handoff record | Accepted |
 | ADR-039 | Propose opt-in core-only initialization | Accepted |
 | ADR-040 | Classify caller-declared evidence lineage without certifying independence | Accepted |
+| ADR-041 | Distinguish safe reference targets from canonical graph nodes | Accepted |
+| ADR-042 | Compose evidence binding reports with declared lineage | Accepted |
+| ADR-043 | Clarify ADR-041's lesson schema destination | Accepted |
+| ADR-044 | Propose sanitized YAML parser diagnostics for canonical frontmatter | Accepted |
+| ADR-045 | Propose a fixed remediation hint for malformed YAML frontmatter | Accepted |
+| ADR-046 | Propose a read-only scaffold preview | Accepted |
+| ADR-047 | Propose bounded OKF provenance reference and time validation | Accepted |
+| ADR-048 | Propose reviewed deferral of Attested Computation validation | Accepted |
+| ADR-050 | Produce one local text source as an explicit RawCapture | Accepted |
+| ADR-051 | Bounded exact fragment continuity observations | Superseded by ADR-052 |
+| ADR-052 | Bound aggregate fragment scan work | Accepted |
+| ADR-053 | Search one explicitly selected configured lesson store as bounded Markdown | Accepted |
+| ADR-054 | Record image capture method in an optional companion manifest | Accepted |
+| ADR-055 | Propose distinct malformed and unsupported evidence schema outcomes | Superseded by ADR-056 |
+| ADR-056 | Refine ADR-055 discriminator types and continuity scope | Accepted |

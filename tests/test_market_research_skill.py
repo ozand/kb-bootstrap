@@ -27,7 +27,7 @@ class MarketResearchPackagingTests(unittest.TestCase):
         self.assertTrue(text.startswith("---\nname: market-research\n"))
         self.assertLess(len(text.splitlines()), 500)
         for ref in ["sources", "feature-matrix", "technology", "ux-patterns",
-                    "positioning", "jtbd-cjm", "parallel-studies", "formats"]:
+                    "positioning", "jtbd-cjm", "parallel-studies", "formats", "local-capture"]:
             self.assertTrue((SKILL / "references" / f"{ref}.md").is_file(), ref)
             self.assertIn(f"references/{ref}.md", text)
         for asset in ["brief-template.md", "report-template.md"]:
@@ -58,6 +58,13 @@ class MarketResearchScaffoldTests(unittest.TestCase):
             skill = root / ".agents/skills/market-research"
             self.assertTrue((skill / "SKILL.md").is_file())
             self.assertTrue((skill / "scripts/capture_page.py").is_file())
+            self.assertTrue((skill / "scripts/produce_local_capture.py").is_file())
+            self.assertTrue((skill / "references/local-capture.md").is_file())
+            local_capture = (skill / "references/local-capture.md").read_text(encoding="utf-8")
+            for phrase in ("produce_local_capture.py", "--captured-at", "never the current time",
+                           "64 MiB", "PARTIAL", "import_local_capture.py",
+                           "preserves the declared metadata", "validate-core"):
+                self.assertIn(phrase, local_capture)
             self.assertTrue((skill / "scripts/extract_markdown.js").is_file())
             self.assertTrue((skill / "assets/brief-template.md").is_file())
             report_template = (skill / "assets/report-template.md").read_text(encoding="utf-8")
@@ -86,7 +93,16 @@ class MarketResearchScaffoldTests(unittest.TestCase):
             self.assertIn("no fixed commit/push", skill_text)
             self.assertIn("A local-only study may stop", skill_text)
             self.assertIn("no\ncommit or push cadence is required", skill_text)
-            self.assertIn("This is not a local\ncapture importer", skill_text)
+            self.assertIn("references/local-capture.md", skill_text)
+            self.assertIn("for web pages, use", skill_text)
+            self.assertIn("For supplied local text", skill_text)
+            self.assertIn("check_research.py kb/research/<folder> --skip-validate", skill_text)
+            self.assertIn("kb-bootstrap validate-core --dir kb", skill_text)
+            self.assertIn("This checks required files, links, and RawCapture metadata", skill_text)
+            self.assertIn("not complete schema compliance, source completeness, or semantic correctness", skill_text)
+            self.assertIn("`NOT RUN`", skill_text)
+            self.assertIn("Do not run `qmd update` merely because QMD is configured", skill_text)
+            self.assertIn("../qmd-operator/SKILL.md", skill_text)
             self.assertIn("only when repository delivery is", skill_text)
             self.assertIn("For local-only work, record the reviewed study location", skill_text)
             self.assertIn("its name does not itself exclude files from Git", skill_text)
@@ -146,7 +162,16 @@ class MarketResearchScriptTests(unittest.TestCase):
             )
             ok = run_script("check_research.py", str(study), "--kb", str(root / "kb"),
                             "--min-screenshots", "0", "--skip-validate")
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
             self.assertIn("OK", ok.stdout.splitlines()[-1], ok.stdout)
+            core = subprocess.run(
+                [sys.executable, "-m", "kb_bootstrap.cli", "validate-core", "--dir", str(root / "kb")],
+                cwd=Path.cwd(), capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(core.returncode, 0, core.stdout + core.stderr)
+            self.assertIn("=== Core Validation Scope ===", core.stdout)
+            self.assertIn("Local checks only; retrieval, index freshness and publication readiness: not checked.", core.stdout)
+            self.assertIn("publication readiness: not checked", core.stdout)
 
 
 if __name__ == "__main__":
