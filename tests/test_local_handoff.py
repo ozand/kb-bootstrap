@@ -532,6 +532,55 @@ print(json.dumps({"result_id": record["result_id"], "revision": record["revision
             self.assertIn(stored["objective"], {"winner-a", "winner-b"})
             self.assertEqual(stored["result_id"], _digest(stored))
 
+    @unittest.skipUnless(os.name == "nt", "Windows-only nonblocking byte-lock contract")
+    def test_busy_writer_returns_conflict_then_same_save_succeeds(self):
+        import kb_bootstrap.local_handoff as module
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "record.json"
+            created = save_record(path, make_record(), permission=True)
+            baseline = path.read_bytes()
+            expected = (created["record"]["record_id"], created["record"]["revision"], created["result_id"])
+            candidate = dict(created["record"])
+            candidate["revision"] = expected[1] + 1
+            candidate["objective"] = "after busy writer released"
+            child = '''
+import json, sys
+from kb_bootstrap.local_handoff import load_record, save_record
+path = sys.argv[1]
+loaded = load_record(path)
+if loaded["status"] != "loaded":
+    raise SystemExit(2)
+record = loaded["record"]
+expected = (record["record_id"], record["revision"], record["result_id"])
+record["revision"] += 1
+record["objective"] = "after busy writer released"
+result = save_record(path, record, expected_record_id=expected[0],
+    expected_revision=expected[1], expected_result_id=expected[2], permission=True)
+print(json.dumps({"status": result["status"]}))
+'''
+            with module._exclusive_writer(path):
+                lock_files = list(Path(folder).glob(".kb-handoff-lock-*.lock"))
+                self.assertEqual(len(lock_files), 1)
+                lock_path = lock_files[0]
+                self.assertTrue(lock_path.exists())
+                try:
+                    completed = subprocess.run(
+                        [sys.executable, "-c", child, str(path)],
+                        cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                        text=True, timeout=10, check=True)
+                except subprocess.TimeoutExpired as exc:
+                    self.fail("busy-writer child timed out: %s" % exc)
+                self.assertEqual(json.loads(completed.stdout), {"status": "conflict"})
+                self.assertEqual(path.read_bytes(), baseline)
+                self.assertTrue(lock_path.exists())
+            self.assertTrue(lock_path.exists())
+            replaced = save_record(path, candidate, expected_record_id=expected[0],
+                expected_revision=expected[1], expected_result_id=expected[2], permission=True)
+            self.assertEqual(replaced["status"], "replaced")
+            self.assertEqual(load_record(path)["record"]["revision"], expected[1] + 1)
+            self.assertEqual(load_record(path)["record"]["objective"], candidate["objective"])
+            self.assertTrue(lock_path.exists())
+
     def test_replacement_rejects_history_regression_and_allows_append(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "record.json"
