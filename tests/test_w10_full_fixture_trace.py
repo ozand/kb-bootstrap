@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import tempfile
+import unittest
 from pathlib import Path
 
 from kb_bootstrap.local_retrieval import read_local, search_local
@@ -89,7 +90,7 @@ def _gold_sets(key_bytes):
     return gold
 
 
-def test_all_w10_questions_trace_search_read_projection_and_causal_control():
+def _run_all_w10_questions_trace_search_read_projection_and_causal_control():
     authoring = INPUTS.read_bytes()
     specification = SPEC.read_bytes()
     fragments = extract_fragments(authoring)
@@ -223,3 +224,8 @@ def test_all_w10_questions_trace_search_read_projection_and_causal_control():
     assert isinstance(after_bytes, int) and after_bytes >= 0
     rendered = json.dumps(report, ensure_ascii=False, sort_keys=True)
     print("W10_FULL_TRACE_REPORT=" + rendered)
+
+
+class TestW10FullFixtureTrace(unittest.TestCase):
+    def test_all_w10_questions_trace_search_read_projection_and_causal_control(self):
+        _run_all_w10_questions_trace_search_read_projection_and_causal_control()
