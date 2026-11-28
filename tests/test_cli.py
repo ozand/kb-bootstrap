@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import sys
@@ -6,13 +8,56 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from kb_bootstrap.cli import main
+from kb_bootstrap.cli import main, _print_init_path_message
 
 
 class CliTests(unittest.TestCase):
+    def test_init_path_message_preserves_encodable_output_and_escapes_cp1252(self):
+        import io
+
+        cp1252 = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        _print_init_path_message("Initializing in C:/café", cp1252)
+        cp1252.flush()
+        self.assertEqual(cp1252.buffer.getvalue(), ("Initializing in C:/café" + os.linesep).encode("cp1252"))
+
+        utf8 = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        message = "Initializing in C:/東京"
+        _print_init_path_message(message, utf8)
+        utf8.flush()
+        self.assertEqual(utf8.buffer.getvalue(), (message + os.linesep).encode("utf-8"))
+
+        cp1252_escape = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        _print_init_path_message("Initializing in C:/東京", cp1252_escape)
+        cp1252_escape.flush()
+        self.assertEqual(cp1252_escape.buffer.getvalue(), ("Initializing in C:/\\u6771\\u4eac" + os.linesep).encode("cp1252"))
+
     def run_cli(self, *args):
         with patch.object(sys, "argv", ["kb-bootstrap", *args]):
             return main()
+
+    def test_validate_core_cli_reports_adr047_fields_sanitely_and_read_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            concept = root / "concept.md"
+            concept.write_text(
+                "---\ntype: Concept\ngenerated: {by: legacy actor}\n"
+                "sources: [{resource: /bundle/ref, author: human:writer, "
+                "last_modified: 2026-09-14T00:00:00Z}]\n"
+                "usage_window: {from: 2026-09-13T00:00:00Z, to: 2026-09-14T00:00:00Z}\n"
+                "stale_after: 2026-09-15T00:00:00Z\n---\n",
+                encoding="utf-8",
+            )
+            original = concept.read_bytes()
+            output = io.StringIO()
+            with patch.object(sys, "argv", [
+                "kb-bootstrap", "validate-core", "--dir", directory,
+                "--now", "2026-09-14T12:00:00Z",
+            ]), contextlib.redirect_stdout(output):
+                self.assertEqual(main(), 0)
+            self.assertIn("Freshness: fresh=1 stale=0 unknown=0 invalid=0", output.getvalue())
+            self.assertNotIn("legacy actor", output.getvalue())
+            self.assertNotIn("/bundle/ref", output.getvalue())
+            self.assertEqual(concept.read_bytes(), original)
 
     def test_single_generates_dual_collections_and_anchored_ignores(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -140,8 +185,9 @@ class CliTests(unittest.TestCase):
             self.assertIn("Never infer a workspace path", capture)
             self.assertIn("all three contract items exist", capture)
             self.assertIn("local lesson contract unavailable", capture)
-            self.assertIn("search its `index.yaml` first", lookup)
-            self.assertIn("search its `index.yaml` second", lookup)
+            self.assertIn("--store local", lookup)
+            self.assertIn("complete `COMPLETE` result and no matches", lookup)
+            self.assertIn("never fall back to shared", lookup)
             self.assertIn("no lesson stores configured", lookup)
             self.assertIn("does not imply that a local lesson store exists", lookup)
             self.assertIn("read_only", lookup)

@@ -1,7 +1,10 @@
 # W08 synthetic interruption examples
 
-Status: **Proposed fixtures only**. All names, references, revisions, digests,
-agents, and results below are invented. They do not identify consumer data,
+Status: **Proposed fixtures only**. Refreshed from reviewed PR #143 correction
+head `756006957fa9b553d46f7ac1f16b46182680035c`; PR #143 remains open/unmerged.
+The historical fixture review/test receipt is source provenance, not execution
+of this current-main packet or a runtime. All names, references, revisions,
+digests, agents, and results below are invented. They do not identify consumer data,
 actual source content, a live GitHub operation, or an accepted contract. Each
 case applies the design in `docs/proposals/W08-portable-handoff.md`.
 
@@ -38,17 +41,19 @@ they deliberately do not define or duplicate the dependency-owned schemas.
 
 **Baseline `R0`:** `genesis`. Agent A has retained two captures. It reads all of
 the first and only section `heading` of the second, then is interrupted before
-analysis or publication.
+analysis or publication. Reading the section is not a claim that either source
+was analyzed.
 
 ```yaml
 baseline_id: genesis
 result_id: R0
 materials:
   - {ref: capture:amber, revision: rev-a1, observation: read,
-     analyzed_scope: none, remainder: analysis not started}
+     observed_scope: entire source, unread_remainder: none,
+     analysis: not-started, analyzed_scope: none, unanalyzed_remainder: entire source}
   - {ref: capture:blue, revision: rev-b1, observation: partially-read,
-     analyzed_scope: none,
-     remainder: defined-terms section not read; analysis not started}
+     observed_scope: heading section, unread_remainder: defined-terms section,
+     analysis: not-started, analyzed_scope: none, unanalyzed_remainder: entire source}
 outputs: []
 steps:
   - step_id: retain-inputs
@@ -83,9 +88,13 @@ baseline_id: R0
 result_id: R1
 materials:
   - {ref: capture:amber, revision: rev-a1, observation: read,
-     analyzed_scope: headings and defined terms, remainder: none}
+     observed_scope: entire source, unread_remainder: none,
+     analysis: analyzed, analyzed_scope: headings and defined terms,
+     unanalyzed_remainder: none}
   - {ref: capture:blue, revision: rev-b1, observation: read,
-     analyzed_scope: headings and defined terms, remainder: none}
+     observed_scope: entire source, unread_remainder: none,
+     analysis: analyzed, analyzed_scope: headings and defined terms,
+     unanalyzed_remainder: none}
 outputs:
   - {ref: output:term-note, revision: out-1, standing: provisional,
      acceptance_evidence_ref: none}
@@ -213,7 +222,10 @@ write; they do not use last-writer-wins.
 ## Case 6 — interruption during publication
 
 An authorized coordinator begins publishing local `R1`, but interruption occurs
-before independently observing a GitHub object containing `out-1`.
+before independently observing a GitHub object containing `out-1`. A distinct
+local checkpoint `R5-publication-incomplete` is then saved from baseline `R1` to
+record the unknown remote outcome; `publication.local_revision` names the attempted
+remote target revision, not the new checkpoint's own revision.
 
 ```yaml
 baseline_id: R1
