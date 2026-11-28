@@ -31,19 +31,32 @@ GOLD_ROW = re.compile(
 )
 
 
+def _projection_matches_read(projection, heading, content, digest):
+    return (
+        projection.get("status") == "COMPLETE"
+        and projection.get("observed_sha256") == digest
+        and projection.get("heading_path") == [heading]
+        and projection.get("text") == content
+    )
+
+
 def _project_returned(root, record):
     read, code = read_local(record["path"], root)
     assert code == 0 and read["status"] == "COMPLETE"
-    content = read["content"].encode("utf-8")
-    match = HEADING.search(content)
+    content = read["content"]
+    content_bytes = content.encode("utf-8")
+    match = HEADING.search(content_bytes)
     assert match is not None
     source_id = match.group(1).decode("ascii")
     heading = match.group(0).decode("utf-8")[4:]
-    digest = hashlib.sha256(content).hexdigest()
+    digest = hashlib.sha256(content_bytes).hexdigest()
     projection = project_section(root, record["path"], digest, (heading,))
-    assert projection["status"] == "COMPLETE"
-    assert projection["observed_sha256"] == digest
-    return source_id, len(content)
+    assert _projection_matches_read(projection, heading, content, digest)
+
+    # Prove that COMPLETE plus the correct digest cannot hide an empty payload.
+    wrong_payload = {**projection, "text": ""}
+    assert not _projection_matches_read(wrong_payload, heading, content, digest)
+    return source_id, len(content_bytes)
 
 
 def _retrieve(root, question_id, question):
