@@ -3,6 +3,7 @@ import shutil
 import argparse
 import json
 import sys
+import stat
 from pathlib import Path
 
 from .graph_linter import validate
@@ -11,7 +12,11 @@ from .canonical_provenance import validate_canonical_provenance
 from .canonical_graph_export import write_canonical_graph
 from .published_bundle_export import write_published_bundle
 from .qmd_validator import validate_qmd_collections
+from .qmd_names import project_slug
 from .qmd_search import search_qmd
+from .local_retrieval import search_local, read_local
+from .lesson_search import search_lessons
+from .qmd_adapter import search_qmd_bounded
 from .repository_doctor import inspect_repository
 from .completion_validator import validate_completion
 from .contribution_candidate import prepare_candidate
@@ -26,19 +31,23 @@ from .raw_manifest import write_raw_manifest
 from .gliner_inspect import inspect_gliner_environment
 from .gliner_checkpoint import verify_checkpoint
 from .agents_governance import update_agents_file
+from .scaffold_repeat import preflight as scaffold_preflight
+
+
+def _print_init_path_message(message: str, stream=None) -> None:
+    """Print human-facing init paths safely without changing the filesystem path."""
+    stream = sys.stdout if stream is None else stream
+    encoding = stream.encoding or "utf-8"
+    try:
+        message.encode(encoding)
+    except UnicodeEncodeError:
+        message = message.encode(encoding, errors="backslashreplace").decode(encoding)
+    print(message, file=stream)
 from . import __version__
 
 def create_dirs(base_path: Path, dirs: list):
     for d in dirs:
         (base_path / d).mkdir(parents=True, exist_ok=True)
-
-
-def project_slug(target: Path) -> str:
-    slug = "".join(
-        character.lower() if character.isalnum() or character in "._-" else "-"
-        for character in target.name
-    ).strip("-._")
-    return slug or "project"
 
 
 def append_gitignore_rules(target: Path) -> None:
@@ -57,6 +66,130 @@ def append_gitignore_rules(target: Path) -> None:
         )
 
 
+def _core_only_target_state(target: Path):
+    """Validate a fresh target without following symlinks or reparse points."""
+    raw = Path(os.path.abspath(os.fspath(target)))
+    current = Path(raw.anchor)
+    for part in raw.parts[1:]:
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        if os.path.islink(current) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            return None
+        if current != raw and not os.path.isdir(current):
+            return None
+    try:
+        info = os.lstat(raw)
+        if not os.path.isdir(raw) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            return None
+        with os.scandir(raw) as entries:
+            if next(entries, None) is not None:
+                return False
+        return raw
+    except FileNotFoundError:
+        return raw
+    except OSError:
+        return None
+
+
+def _print_core_only_receipt(receipt, stream):
+    binary = getattr(stream, "buffer", None)
+    if binary is not None:
+        binary.write((receipt + "\n").encode("utf-8"))
+        binary.flush()
+    else:
+        stream.write(receipt + "\n")
+
+
+def _core_only_receipt(kind, layout=None, created=(), reason=None):
+    lines = [kind]
+    if layout is not None:
+        lines.append(f"LAYOUT={layout}")
+    lines.extend(f"CREATED={path}" for path in created)
+    if reason is not None:
+        lines.append(f"REASON={reason}")
+    if kind != "CORE_ONLY_BLOCKED":
+        lines.extend(("QMD=NOT_CONFIGURED", "SURF=NOT_CONFIGURED"))
+    return "\n".join(lines)
+
+
+def _initialize_core_only(target: Path, layout: str):
+    safe_target = _core_only_target_state(target)
+    if safe_target is None:
+        return 1, _core_only_receipt("CORE_ONLY_BLOCKED", reason="unsafe_target"), True
+    if safe_target is False:
+        return 1, _core_only_receipt("CORE_ONLY_BLOCKED", reason="fresh_target_required"), True
+    root = safe_target
+    directories = [
+        ".agents", ".agents/skills", ".agents/skills/kb-wiki-builder",
+        "kb", "kb/raw", "kb/research", "kb/wiki", "kb/wiki/entities",
+        "kb/wiki/concepts", "kb/wiki/reports",
+    ]
+    if layout == "umbrella":
+        directories.extend(("kb/apps", "kb/systems", "kb/architecture"))
+    files = [
+        (".agents/skills/kb-wiki-builder/SKILL.md", Path(__file__).parent / "templates/skills/kb-wiki-builder/SKILL.md"),
+        (".gitignore", None),
+        ("kb/raw/.gitkeep", None), ("kb/research/.gitkeep", None),
+        ("kb/wiki/entities/.gitkeep", None), ("kb/wiki/concepts/.gitkeep", None),
+        ("kb/wiki/reports/.gitkeep", None),
+    ]
+    try:
+        payloads = [(name, source.read_bytes() if source is not None else
+                     "\n# kb-bootstrap generated artifacts\n/models/\n/artifacts/\n/kb/raw/**/*.log\n/kb/raw/**/*.bin\n/kb/raw/**/*.jsonl\n".encode("utf-8"))
+                    for name, source in files]
+    except (OSError, UnicodeError):
+        return 1, _core_only_receipt("CORE_ONLY_BLOCKED", reason="io_error"), True
+    created = []
+    mutated = False
+    try:
+        missing_ancestors = []
+        current = root
+        while True:
+            try:
+                os.lstat(current)
+                break
+            except FileNotFoundError:
+                missing_ancestors.append(current)
+                if current.parent == current:
+                    break
+                current = current.parent
+        for ancestor in reversed(missing_ancestors):
+            ancestor.mkdir()
+            mutated = True
+        for relative in directories:
+            path = root / relative
+            if not path.exists():
+                path.mkdir()
+                mutated = True
+        for relative, payload in payloads:
+            destination = root / relative
+            with destination.open("xb") as output:
+                mutated = True
+                created.append(relative)
+                output.write(payload)
+    except (OSError, UnicodeError):
+        if not mutated:
+            return 1, _core_only_receipt("CORE_ONLY_BLOCKED", reason="io_error"), True
+        return 1, _core_only_receipt("CORE_ONLY_PARTIAL", layout, created, "io_error"), True
+    return 0, _core_only_receipt("CORE_ONLY_CREATED", layout, created), False
+
+
+def _print_local_json(report):
+    """Emit the local contract as UTF-8 independently of console code page."""
+    text = json.dumps(report, ensure_ascii=False, separators=(",", ":")) + "\n"
+    binary = getattr(sys.stdout, "buffer", None)
+    if binary is not None:
+        binary.write(text.encode("utf-8"))
+        binary.flush()
+    else:
+        sys.stdout.write(text)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Bootstrap Knowledge Base architecture (OKF + QMD)")
     parser.add_argument(
@@ -67,12 +200,17 @@ def main():
     )
     parser.add_argument("--target", default=".", help="Target directory for initialization (default: current directory)")
     parser.add_argument("--type", choices=["single", "umbrella"], default="single", help="Project architecture type")
+    parser.add_argument("--core-only", action="store_true", help="Create a fresh local-core scaffold without optional tools")
     parser.add_argument(
         "--with-project-lessons",
         action="store_true",
         help="Generate an opt-in project-local lessons store and routing contract",
     )
     subparsers = parser.add_subparsers(dest="command")
+    preview_parser = subparsers.add_parser("preview", help="Read-only preview of expected scaffold files")
+    preview_parser.add_argument("--target", required=True, help="Explicit target root to inspect")
+    preview_parser.add_argument("--type", choices=["single", "umbrella"], default="single")
+    preview_parser.add_argument("--core-only", action="store_true", help="Select the ADR-039 core-only inventory")
     validate_parser = subparsers.add_parser(
         "validate", help="Validate Markdown links and QMD collection configuration"
     )
@@ -88,6 +226,11 @@ def main():
         "--now",
         help="Explicit offset-aware comparison time for deterministic freshness",
     )
+    core_parser = subparsers.add_parser(
+        "validate-core", help="Validate local canonical structure, provenance and graph only"
+    )
+    core_parser.add_argument("--dir", default="kb", help="Canonical knowledge directory (default: kb)")
+    core_parser.add_argument("--now", help="Explicit offset-aware comparison time")
     export_parser = subparsers.add_parser(
         "export-graph", help="Export the canonical Markdown graph as deterministic JSON"
     )
@@ -148,6 +291,32 @@ def main():
     search_parser.add_argument(
         "--limit", type=int, default=5, help="Maximum results (default: 5)"
     )
+    search_local_parser = subparsers.add_parser(
+        "search-local", help="Search bounded canonical files without QMD"
+    )
+    search_local_parser.add_argument("query")
+    search_local_parser.add_argument("--dir", required=True, help="Explicit canonical root")
+    search_local_parser.add_argument("--limit", type=int, default=10)
+    lesson_search_parser = subparsers.add_parser(
+        "search-lessons", help="Search one explicitly configured lesson Markdown store"
+    )
+    lesson_search_parser.add_argument("query")
+    lesson_search_parser.add_argument("--project-root", required=True)
+    lesson_search_parser.add_argument("--store", required=True, choices=["local", "shared"])
+    lesson_search_parser.add_argument("--limit", type=int, default=10)
+    read_local_parser = subparsers.add_parser(
+        "read-local", help="Read a bounded canonical Markdown file without QMD"
+    )
+    read_local_parser.add_argument("path")
+    read_local_parser.add_argument("--dir", required=True, help="Explicit canonical root")
+    read_local_parser.add_argument("--max-bytes", type=int, default=16 * 1024)
+    bounded_qmd_parser = subparsers.add_parser("search-qmd", help="Explicit bounded lexical QMD 2.8.3 adapter")
+    bounded_qmd_parser.add_argument("query")
+    bounded_qmd_parser.add_argument("--dir", required=True)
+    bounded_qmd_parser.add_argument("--collection", required=True)
+    bounded_qmd_parser.add_argument("--index", required=True)
+    bounded_qmd_parser.add_argument("--state-dir", required=True)
+    bounded_qmd_parser.add_argument("--limit", type=int, default=10)
     doctor_parser = subparsers.add_parser(
         "doctor", help="Check repository identity before GitHub work"
     )
@@ -254,9 +423,24 @@ def main():
         default=".",
         help="Repository root containing the managed file (default: current directory)",
     )
-    args = parser.parse_args()
+    raw_args = sys.argv[1:]
+    preliminary_args, unknown_args = parser.parse_known_args(raw_args)
+    if (preliminary_args.core_only or "--core-only" in raw_args) and (
+        (preliminary_args.command and preliminary_args.command != "preview")
+        or "--core-only" in unknown_args
+    ):
+        parser.error("--core-only is initialization-only")
+    args = parser.parse_args(raw_args)
+    if args.command == "preview" and args.target == "":
+        parser.error("preview --target must not be empty")
 
-    if args.command == "validate":
+    if args.command == "preview":
+        from .scaffold_preview import preview as scaffold_preview
+        report, status = scaffold_preview(args.target, Path(__file__).parent, args.type, args.core_only)
+        print(report)
+        return status
+
+    if args.command in ("validate", "validate-core"):
         print(f"Validator: kb-bootstrap {__version__}")
         print()
         profile_report, profile_valid = validate_canonical_profile(args.dir)
@@ -264,7 +448,8 @@ def main():
             args.dir, args.now
         )
         graph_report, graph_valid = validate(args.dir)
-        qmd_report, qmd_valid = validate_qmd_collections(args.project_root)
+        if args.command == "validate":
+            qmd_report, qmd_valid = validate_qmd_collections(args.project_root)
         print(profile_report)
         print()
         print(provenance_report)
@@ -273,6 +458,10 @@ def main():
         print("Dead links fail this local check even though OKF v0.2 tolerates them.")
         print(graph_report)
         print()
+        if args.command == "validate-core":
+            print("=== Core Validation Scope ===")
+            print("Local checks only; retrieval, index freshness and publication readiness: not checked.")
+            return 0 if profile_valid and provenance_valid and graph_valid else 1
         print(qmd_report)
         return 0 if profile_valid and provenance_valid and graph_valid and qmd_valid else 1
 
@@ -306,6 +495,21 @@ def main():
         report, valid = verify_checkpoint(args.model_dir, args.files, args.expected_model_digest)
         print(report)
         return 0 if valid else 1
+
+    if args.command == "search-qmd":
+        report, code = search_qmd_bounded(args.query, args.dir, args.collection, args.index, args.state_dir, args.limit)
+        _print_local_json(report)
+        return code
+
+    if args.command == "search-local":
+        report, code = search_local(args.query, Path(args.dir), args.limit)
+        _print_local_json(report)
+        return code
+
+    if args.command == "read-local":
+        report, code = read_local(args.path, Path(args.dir), args.max_bytes)
+        _print_local_json(report)
+        return code
 
     if args.command == "search":
         report, is_valid = search_qmd(
@@ -387,6 +591,11 @@ def main():
         print(report)
         return 0 if is_valid else 1
 
+    if args.command == "search-lessons":
+        report, code = search_lessons(args.query, args.project_root, args.store, args.limit)
+        _print_local_json(report)
+        return code
+
     if args.command == "lesson-lookup":
         config_path = Path(args.config).resolve()
         try:
@@ -430,57 +639,56 @@ def main():
         print(report)
         return 0 if is_valid else 1
 
-    target = Path(args.target).resolve()
-    # The package directory is where this cli.py is located
+    target = Path(args.target)
+    if args.core_only:
+        if args.with_project_lessons:
+            _print_core_only_receipt(_core_only_receipt("CORE_ONLY_BLOCKED", reason="conflicting_flags"), sys.stderr)
+            return 1
+        status, receipt, to_stderr = _initialize_core_only(target, args.type)
+        _print_core_only_receipt(receipt, sys.stderr if to_stderr else sys.stdout)
+        return status
     pkg_dir = Path(__file__).parent.resolve()
-
-    print(f"Initializing {args.type} Knowledge Base in {target}...")
-
-    # Create the always-available read-only and wiki skill directories.
-    create_dirs(target, [
-        ".agents/skills/qmd-operator",
-        ".agents/skills/kb-wiki-builder",
-        ".agents/skills/kb-lookup",
-    ])
-
-    # Copy the always-available skills. Capture is installed only with its local contract.
-    skills_src = pkg_dir / "templates" / "skills"
-    shutil.copy2(skills_src / "qmd-operator" / "SKILL.md", target / ".agents/skills/qmd-operator/SKILL.md")
-    shutil.copy2(skills_src / "kb-wiki-builder" / "SKILL.md", target / ".agents/skills/kb-wiki-builder/SKILL.md")
-    shutil.copy2(skills_src / "kb-lookup" / "SKILL.md", target / ".agents/skills/kb-lookup/SKILL.md")
-    # market-research ships scripts, references and assets, so it is copied as a tree.
-    shutil.copytree(
-        skills_src / "market-research",
-        target / ".agents/skills/market-research",
-        dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    action, guard_report = scaffold_preflight(
+        target, pkg_dir, args.type, args.with_project_lessons
     )
+    if action == "blocked":
+        print(guard_report)
+        return 1
+    if action == "noop":
+        print(guard_report)
+        return 0
+    target = Path(os.path.abspath(os.fspath(target)))
+    _print_init_path_message(f"Initializing {args.type} Knowledge Base in {target}...")
+    try:
+        # Create the always-available read-only and wiki skill directories.
+        create_dirs(target, [
+            ".agents/skills/qmd-operator",
+            ".agents/skills/kb-wiki-builder",
+            ".agents/skills/kb-lookup",
+        ])
 
-    if args.with_project_lessons:
-        create_dirs(target, [".agents/skills/kb-capture"])
-        shutil.copy2(
-            skills_src / "kb-capture" / "SKILL.md",
-            target / ".agents/skills/kb-capture/SKILL.md",
+        # Copy the always-available skills. Capture is installed only with its local contract.
+        skills_src = pkg_dir / "templates" / "skills"
+        shutil.copy2(skills_src / "qmd-operator" / "SKILL.md", target / ".agents/skills/qmd-operator/SKILL.md")
+        shutil.copy2(skills_src / "kb-wiki-builder" / "SKILL.md", target / ".agents/skills/kb-wiki-builder/SKILL.md")
+        shutil.copy2(skills_src / "kb-lookup" / "SKILL.md", target / ".agents/skills/kb-lookup/SKILL.md")
+        # market-research ships scripts, references and assets, so it is copied as a tree.
+        shutil.copytree(
+            skills_src / "market-research",
+            target / ".agents/skills/market-research",
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
-        lessons_src = pkg_dir / "templates" / "lessons"
-        create_dirs(target, ["kb/lessons"])
-        for source, destination in [
-            (lessons_src / "SCHEMA.md", target / "kb/lessons/SCHEMA.md"),
-            (lessons_src / "index.yaml", target / "kb/lessons/index.yaml"),
-            (lessons_src / "lesson-stores.json", target / "lesson-stores.json"),
-        ]:
-            if not destination.exists():
-                shutil.copy2(source, destination)
 
-    project_name = project_slug(target)
+        project_name = project_slug(target.name)
 
-    if args.type == "umbrella":
-        create_dirs(
-            target,
-            ["qmd/collections", "kb/apps", "kb/systems", "kb/architecture", "kb/raw"],
-        )
+        if args.type == "umbrella":
+            create_dirs(
+                target,
+                ["qmd/collections", "kb/apps", "kb/systems", "kb/architecture", "kb/raw"],
+            )
 
-        qmd_config = """{
+            qmd_config = """{
   "version": "1.0",
   "workspace": {
     "name": "%s_kb",
@@ -491,15 +699,15 @@ def main():
     "embedding": "text-embedding-3-small"
   }
 }""" % project_name
-        with open(target / "qmd.json", "w", encoding="utf-8") as f:
-            f.write(qmd_config)
+            with open(target / "qmd.json", "w", encoding="utf-8") as f:
+                f.write(qmd_config)
 
-        print("Created umbrella structure: qmd/collections/, kb/apps/, kb/systems/, kb/architecture/")
+            print("Created umbrella structure: qmd/collections/, kb/apps/, kb/systems/, kb/architecture/")
 
-    elif args.type == "single":
-        create_dirs(target, ["kb/raw", "qmd/collections"])
+        elif args.type == "single":
+            create_dirs(target, ["kb/raw", "qmd/collections"])
 
-        qmd_config = """{
+            qmd_config = """{
   "version": "1.0",
   "workspace": {
     "name": "%s_kb",
@@ -510,35 +718,47 @@ def main():
     "embedding": "text-embedding-3-small"
   }
 }""" % project_name
-        with open(target / "qmd.json", "w", encoding="utf-8") as f:
-            f.write(qmd_config)
+            with open(target / "qmd.json", "w", encoding="utf-8") as f:
+                f.write(qmd_config)
 
-        print("Created single project structure: kb/raw/, qmd.json")
+            print("Created single project structure: kb/raw/, qmd.json")
 
-    with open(target / "qmd/collections/wiki.yaml", "w", encoding="utf-8") as f:
-        f.write(
-            "name: %s-wiki\npaths:\n  - ../../kb/\nexclude:\n"
-            "  - \"raw/**\"\n  - \"research/**\"\n  - \"**/.DS_Store\"\n" % project_name
-        )
-    with open(target / "qmd/collections/raw.yaml", "w", encoding="utf-8") as f:
-        f.write(
-            "name: %s-raw\npaths:\n  - ../../kb/raw/\n  - ../../kb/research/\nexclude:\n"
-            "  - \"**/.DS_Store\"\n" % project_name
-        )
+        with open(target / "qmd/collections/wiki.yaml", "w", encoding="utf-8") as f:
+            f.write(
+                "name: %s-wiki\npaths:\n  - ../../kb/\nexclude:\n"
+                "  - \"raw/**\"\n  - \"research/**\"\n  - \"**/.DS_Store\"\n" % project_name
+            )
+        with open(target / "qmd/collections/raw.yaml", "w", encoding="utf-8") as f:
+            f.write(
+                "name: %s-raw\npaths:\n  - ../../kb/raw/\n  - ../../kb/research/\nexclude:\n"
+                "  - \"**/.DS_Store\"\n" % project_name
+            )
 
-    append_gitignore_rules(target)
-    (target / "kb/raw/.gitkeep").touch(exist_ok=True)
-    # Layout used by the market-research skill: studies with raw evidence, shared wiki.
-    create_dirs(target, ["kb/research", "kb/wiki/entities", "kb/wiki/concepts", "kb/wiki/reports"])
-    for keep in ["kb/research", "kb/wiki/entities", "kb/wiki/concepts", "kb/wiki/reports"]:
-        (target / keep / ".gitkeep").touch(exist_ok=True)
+        append_gitignore_rules(target)
+        raw_keep = target / "kb/raw/.gitkeep"
+        if not raw_keep.exists():
+            raw_keep.touch()
+        # Layout used by the market-research skill: studies with raw evidence, shared wiki.
+        create_dirs(target, ["kb/research", "kb/wiki/entities", "kb/wiki/concepts", "kb/wiki/reports"])
+        for keep in ["kb/research", "kb/wiki/entities", "kb/wiki/concepts", "kb/wiki/reports"]:
+            marker = target / keep / ".gitkeep"
+            if not marker.exists():
+                marker.touch()
 
-    installed_skills = "kb-wiki-builder, qmd-operator, kb-lookup, and market-research"
-    if args.with_project_lessons:
-        print("Enabled project-local lessons: kb/lessons/, lesson-stores.json")
-        installed_skills += ", plus kb-capture"
+        installed_skills = "kb-wiki-builder, qmd-operator, kb-lookup, and market-research"
+        if action == "initialize-lessons":
+            lesson_report, lesson_ok = enable_project_lessons(target, pkg_dir)
+            if not lesson_ok:
+                print(lesson_report)
+                raise OSError("lesson installation blocked")
+        if args.with_project_lessons:
+            print("Enabled project-local lessons: kb/lessons/, lesson-stores.json")
+            installed_skills += ", plus kb-capture"
 
-    print(f"Success! Agent skills {installed_skills} installed to {target / '.agents/skills/'}")
+        _print_init_path_message(f"Success! Agent skills {installed_skills} installed to {target / '.agents/skills/'}")
+    except (OSError, UnicodeError):
+        print("RESULT: BLOCKED (first initialization incomplete; owned files may remain; inspect managed paths before retry)")
+        return 1
 
 if __name__ == "__main__":
     sys.exit(main() or 0)
