@@ -235,7 +235,7 @@ For a fresh or empty target, `--core-only` creates the local knowledge folders a
 kb-bootstrap --target ./my-kb --type single --core-only
 # Add and edit ordinary Markdown under ./my-kb/kb/wiki/.
 kb-bootstrap validate-core --dir ./my-kb/kb
-kb-bootstrap read-local concepts/example.md --dir ./my-kb/kb
+kb-bootstrap read-local wiki/concepts/example.md --dir ./my-kb/kb
 kb-bootstrap search-local "example" --dir ./my-kb/kb
 ```
 
