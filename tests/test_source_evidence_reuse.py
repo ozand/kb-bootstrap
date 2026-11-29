@@ -69,6 +69,30 @@ class SourceEvidenceReuseTests(unittest.TestCase):
             report = studies / name / "report.md"
             self.assertIn("../source-study/raw/page.md", report.read_text(encoding="utf-8"))
 
+    def test_mixed_retention_reports_availability_per_representation(self):
+        source = self.record["sources"][0]
+        retained = source["representations"][0]
+        reference = dict(
+            retained, representation_id="representation-2",
+            raw_path="research/source-study/raw/absent.md", retention="reference-only",
+            revision=dict(retained["revision"]),
+        )
+        source["representations"].append(reference)
+        self.metadata.write_text(yaml.safe_dump(self.record), encoding="utf-8")
+        result = self._reuse()
+        self.assertEqual(result["status"], "AVAILABLE")
+        self.assertEqual(result["original_availability"], "original-retained-verified")
+        self.assertEqual(result["capture"], source["capture"])
+        self.assertEqual(result["representations"], [
+            {"representation_id": rep["representation_id"],
+             "digest": rep["revision"]["digest"], "raw_path": rep["raw_path"],
+             "availability": availability}
+            for rep, availability in [(retained, "representation-verified"),
+                                      (reference, "not-retained")]
+        ])
+        self.assertFalse((self.root / "kb" / reference["raw_path"]).exists())
+        self.assertEqual((self.root / "kb" / retained["raw_path"]).read_bytes(), self.payload)
+
     def test_legacy_rawcapture_is_not_promoted_from_descriptive_fields(self):
         result = reuse_source_evidence(self.root, None, "raw", "source-from-url-or-hash", [])
         self.assertEqual(result["status"], "UNAVAILABLE")

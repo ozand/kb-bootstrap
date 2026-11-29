@@ -49,6 +49,9 @@ def reuse_source_evidence(
             "representation_id": rep["representation_id"],
             "digest": rep["revision"]["digest"],
             "raw_path": rep["raw_path"],
+            "availability": (
+                "representation-verified" if rep["retention"] == "retained" else "not-retained"
+            ),
         }
         for rep in sorted(source["representations"], key=lambda item: item["representation_id"])
     ]
