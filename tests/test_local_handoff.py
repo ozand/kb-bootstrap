@@ -532,6 +532,79 @@ print(json.dumps({"result_id": record["result_id"], "revision": record["revision
             self.assertIn(stored["objective"], {"winner-a", "winner-b"})
             self.assertEqual(stored["result_id"], _digest(stored))
 
+    @unittest.skipUnless(os.name == "posix", "POSIX flock contention contract")
+    def test_posix_writer_observes_contention_then_same_save_succeeds_after_release(self):
+        import fcntl
+        import select
+        from kb_bootstrap.local_handoff import _digest
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "record.json"
+            created = save_record(path, make_record(), permission=True)
+            baseline = path.read_bytes()
+            expected = (created["record"]["record_id"], created["record"]["revision"], created["result_id"])
+            identity = os.path.normcase(os.path.realpath(str(path.absolute())))
+            lock_path = path.parent / (".kb-handoff-lock-" + hashlib.sha256(identity.encode()).hexdigest() + ".lock")
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            child = r'''
+import fcntl, json, sys
+from unittest.mock import patch
+from kb_bootstrap.local_handoff import _digest, load_record, save_record
+path = sys.argv[1]
+loaded = load_record(path)
+record = loaded["record"]
+expected = (record["record_id"], record["revision"], record["result_id"])
+record["revision"] += 1
+record["objective"] = "after POSIX writer release"
+record["result_id"] = _digest(record)
+real_flock = fcntl.flock
+def observed_flock(fd, operation):
+    if operation == fcntl.LOCK_EX:
+        try:
+            real_flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("CONTENDED", flush=True)
+        else:
+            real_flock(fd, fcntl.LOCK_UN)
+            print("NOT_CONTENDED", flush=True)
+        if sys.stdin.readline().strip() != "release":
+            raise RuntimeError("release acknowledgement missing")
+        return real_flock(fd, fcntl.LOCK_EX)
+    return real_flock(fd, operation)
+with patch("fcntl.flock", observed_flock):
+    result = save_record(path, record, expected_record_id=expected[0],
+        expected_revision=expected[1], expected_result_id=expected[2], permission=True)
+print(json.dumps({"status": result["status"]}))
+'''
+            process = subprocess.Popen([sys.executable, "-c", child, str(path)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, close_fds=True)
+            released = False
+            try:
+                ready, _, _ = select.select([process.stdout], [], [], 10)
+                self.assertTrue(ready, "child did not report a real nonblocking flock probe")
+                self.assertEqual(process.stdout.readline().strip(), "CONTENDED")
+                self.assertEqual(path.read_bytes(), baseline)
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                released = True
+                stdout, stderr = process.communicate("release\n", timeout=10)
+                self.assertEqual(process.returncode, 0, stderr)
+                self.assertEqual(json.loads(stdout)["status"], "replaced")
+                stored = load_record(path)["record"]
+                self.assertEqual(stored["revision"], expected[1] + 1)
+                self.assertEqual(stored["objective"], "after POSIX writer release")
+            finally:
+                if not released:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+                if process.poll() is None:
+                    try:
+                        process.communicate("release\n", timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+
     @unittest.skipUnless(os.name == "nt", "Windows-only nonblocking byte-lock contract")
     def test_busy_writer_returns_conflict_then_same_save_succeeds(self):
         import kb_bootstrap.local_handoff as module
