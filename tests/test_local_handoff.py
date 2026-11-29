@@ -568,8 +568,6 @@ def observed_flock(fd, operation):
         else:
             real_flock(fd, fcntl.LOCK_UN)
             print("NOT_CONTENDED", flush=True)
-        if sys.stdin.readline().strip() != "release":
-            raise RuntimeError("release acknowledgement missing")
         return real_flock(fd, fcntl.LOCK_EX)
     return real_flock(fd, operation)
 with patch("fcntl.flock", observed_flock):
@@ -578,29 +576,31 @@ with patch("fcntl.flock", observed_flock):
 print(json.dumps({"status": result["status"]}))
 '''
             process = subprocess.Popen([sys.executable, "-c", child, str(path)],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, close_fds=True)
             released = False
             try:
                 ready, _, _ = select.select([process.stdout], [], [], 10)
                 self.assertTrue(ready, "child did not report a real nonblocking flock probe")
                 self.assertEqual(process.stdout.readline().strip(), "CONTENDED")
+                self.assertTrue(lock_path.exists())
                 self.assertEqual(path.read_bytes(), baseline)
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
                 released = True
-                stdout, stderr = process.communicate("release\n", timeout=10)
+                stdout, stderr = process.communicate(timeout=10)
                 self.assertEqual(process.returncode, 0, stderr)
                 self.assertEqual(json.loads(stdout)["status"], "replaced")
                 stored = load_record(path)["record"]
                 self.assertEqual(stored["revision"], expected[1] + 1)
                 self.assertEqual(stored["objective"], "after POSIX writer release")
+                self.assertTrue(lock_path.exists())
             finally:
                 if not released:
                     fcntl.flock(lock_fd, fcntl.LOCK_UN)
                 os.close(lock_fd)
                 if process.poll() is None:
                     try:
-                        process.communicate("release\n", timeout=10)
+                        process.communicate(timeout=10)
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.communicate()
