@@ -285,6 +285,69 @@ class LocalHandoffTests(unittest.TestCase):
                     self.assertEqual(evidence_status[("output:accepted-a", "acceptance")],
                                      expected_acceptance_status)
 
+    def test_step_states_remain_distinct_and_captured_material_stays_unanalyzed(self):
+        from kb_bootstrap.local_handoff import _digest
+
+        record = make_record()
+        record["materials"] = [{
+            "ref": "source:captured", "revision": "rev-1", "observation": "captured",
+            "observed_scope": "", "unread_remainder": "section A",
+            "analysis": "not-started", "analyzed_scope": "", "unanalyzed_remainder": "section A",
+        }]
+        record["outputs"] = [{
+            "ref": "output:complete", "revision": "out-1", "standing": "provisional",
+            "acceptance_evidence_ref": None,
+        }]
+        required = {"ref": "evidence:complete", "revision": "ev-1", "kind": "quality"}
+
+        def step(step_id, state, *, blocker=None, next_step=None, attempts=None,
+                 output_revisions=None, required_evidence=None, observed_evidence=None):
+            return {
+                "step_id": step_id, "intent": "Record synthetic progress", "input_revisions": [],
+                "state": state, "output_revisions": output_revisions or [],
+                "required_evidence": required_evidence or [],
+                "observed_evidence": observed_evidence or [], "blocker": blocker,
+                "next_step": next_step, "attempts": attempts or [],
+                "current_resumability": "ready",
+            }
+
+        partial_output = {"ref": "output:complete", "revision": "out-1"}
+        partial_attempt = {
+            "attempt_id": "partial-1", "input_revisions": [],
+            "output_revisions": [partial_output], "required_evidence": [],
+            "observed_evidence": [], "state": "partial", "observed_at": "synthetic",
+        }
+        observed = {"ref": required["ref"], "revision": required["revision"], "result": "passed"}
+        complete_attempt = {
+            "attempt_id": "complete-1", "input_revisions": [],
+            "output_revisions": [partial_output], "required_evidence": [required],
+            "observed_evidence": [observed], "state": "complete", "observed_at": "synthetic",
+        }
+        record["steps"] = [
+            step("pending-step", "pending", next_step="Inspect section A"),
+            step("partial-step", "partial", blocker="Section A not finished",
+                 next_step="Continue section A", attempts=[partial_attempt],
+                 output_revisions=[partial_output]),
+            step("blocked-step", "blocked", blocker="Required input unavailable"),
+            step("complete-step", "complete", attempts=[complete_attempt],
+                 output_revisions=[partial_output], required_evidence=[required],
+                 observed_evidence=[observed]),
+        ]
+        record["result_id"] = _digest(record)
+        original = json.loads(json.dumps(record))
+
+        checked = check_record(record, lambda *args, **kwargs: {"status": "passed"})
+
+        self.assertEqual(checked["status"], "checked")
+        self.assertEqual(checked["study_state"], "blocked")
+        self.assertEqual(
+            [(item["historical_state"], item["current_resumability"]) for item in checked["steps"]],
+            [("pending", "ready"), ("partial", "ready"), ("blocked", "blocked"), ("complete", "none")],
+        )
+        self.assertEqual(record, original)
+        self.assertEqual(record["materials"][0]["observation"], "captured")
+        self.assertEqual(record["materials"][0]["analysis"], "not-started")
+
     def test_check_preserves_complete_history_but_derives_current_state(self):
         record = make_record()
         record["materials"] = [{"ref": "source:a", "revision": "r1", "observation": "read",
