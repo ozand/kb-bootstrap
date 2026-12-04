@@ -451,7 +451,13 @@ class LocalHandoffTests(unittest.TestCase):
             with patch.object(module, "_read_record", side_effect=read_then_fail):
                 unknown = save_record(path, candidate, **args)
             self.assertEqual(unknown["status"], "unknown")
-            self.assertEqual(load_record(path)["record"]["revision"], 2)
+            committed = load_record(path)["record"]
+            self.assertEqual(committed["revision"], 2)
+            committed_bytes = path.read_bytes()
+            replay = save_record(path, candidate, **args)
+            self.assertEqual(replay["status"], "conflict")
+            self.assertEqual(path.read_bytes(), committed_bytes)
+            self.assertEqual(load_record(path)["record"], committed)
 
     def test_attempt_limit_blocks_without_trimming(self):
         from kb_bootstrap.local_handoff import _history_conflict
