@@ -39,14 +39,14 @@ class ValidateCoreTests(unittest.TestCase):
     def test_invalid_core_metadata_and_dead_link_fail(self):
         with tempfile.TemporaryDirectory() as temp:
             file = Path(temp) / 'concept.md'
-            for payload in (b'no frontmatter\n', b'---\ntype: Concept\n---\n[Missing](absent.md)\n'):
+            for payload in (b'---\ntype: [broken\n---\n', b'---\ntype: Concept\n---\n[Missing](absent.md)\n'):
                 file.write_bytes(payload)
                 code, text = self.call(['validate-core', '--dir', temp])
                 self.assertEqual(code, 1, text)
                 self.assertIn('=== Core Validation Scope ===', text)
                 self.assertEqual(file.read_bytes(), payload)
 
-    def test_source_scalar_error_hints_resource_mapping_without_echo_or_write(self):
+    def test_source_scalar_warning_hints_resource_mapping_without_echo_or_write(self):
         with tempfile.TemporaryDirectory() as temp:
             file = Path(temp) / 'concept.md'
             invalid = b'---\ntype: Concept\nsources:\n  - "SYNTHETIC_SOURCE_CANARY"\n---\n# Example\n'
@@ -54,8 +54,8 @@ class ValidateCoreTests(unittest.TestCase):
 
             code, text = self.call(['validate-core', '--dir', temp])
 
-            self.assertEqual(code, 1)
-            self.assertIn('source 1 must be a mapping; use a resource key, e.g. {resource: docs/source.md}', text)
+            self.assertEqual(code, 0, text)
+            self.assertIn('source 1 must be a mapping; ignored; use a resource key, e.g. {resource: /docs/source.md}', text)
             self.assertNotIn('SYNTHETIC_SOURCE_CANARY', text)
             self.assertEqual(file.read_bytes(), invalid)
 

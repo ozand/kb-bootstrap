@@ -1,6 +1,6 @@
 # Formats: raw captures and wiki documents
 
-All documents are Markdown with YAML frontmatter (OKF v0.2 profile of kb-bootstrap: `type`
+All documents are Markdown with YAML frontmatter (OKF v0.3 profile of kb-bootstrap: `type`
 is required; `title`, `description`, `tags`, `status` recommended). Write wiki text in the
 language the user works in; the headings below may be translated.
 
@@ -85,6 +85,8 @@ sources:
 Name equals the study folder. Skeleton: [../assets/report-template.md](../assets/report-template.md).
 
 ## kb/wiki/index.md
+
+Paths in frontmatter resolve from the file that contains them. Only the knowledge root `kb/index.md` may declare `okf_version: "0.3"` in frontmatter; this file has none.
 
 List new documents under Reports / Concepts / Entities — one line each:
 `- [Title](reports/<file>.md) — one-line hook`.

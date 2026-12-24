@@ -59,3 +59,4 @@ Coordinator delegation, ADR decision attribution, and independent review follow 
 | ADR-054 | Record image capture method in an optional companion manifest | Accepted |
 | ADR-055 | Propose distinct malformed and unsupported evidence schema outcomes | Superseded by ADR-056 |
 | ADR-056 | Refine ADR-055 discriminator types and continuity scope | Accepted |
+| ADR-057 | Adopt OKF v0.3 consumer rules with a separate project policy | Proposed |

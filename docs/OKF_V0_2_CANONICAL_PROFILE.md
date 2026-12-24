@@ -1,5 +1,7 @@
 # kb-bootstrap canonical OKF v0.2 profile
 
+> Historical. The current validator follows the [OKF v0.3 profile](OKF_V0_3_CANONICAL_PROFILE.md).
+
 This document defines the deterministic profile used by generated canonical wiki guidance and `kb-bootstrap validate`. It targets Open Knowledge Format (OKF) v0.2 while keeping stricter repository graph integrity separate.
 
 Official public specification:

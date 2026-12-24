@@ -38,7 +38,7 @@ def make_kb(root, invalid=False):
         "name: test-raw\npaths:\n  - ../../kb/raw/\n", encoding="utf-8"
     )
     (root / "kb/raw").mkdir()
-    frontmatter = "title: Missing type\n" if invalid else "type: Concept\n"
+    frontmatter = "type: Concept\ntitle: [wrong]\n" if invalid else "type: Concept\n"
     (root / "kb/overview.md").write_text(f"---\n{frontmatter}---\n# Overview\n", encoding="utf-8")
 
 
@@ -120,10 +120,10 @@ def test_validate_reports_version_once_on_success_and_failure():
         assert result == expected_code
         assert stderr == ""
         if invalid:
-            assert "type must be a non-empty string" in stdout
+            assert "title must be a string" in stdout
         assert stdout.startswith(
             f"Validator: kb-bootstrap {kb_bootstrap.__version__}\n\n"
-            "=== Canonical OKF v0.2 Profile Validation ===\n"
+            "=== Canonical OKF v0.3 Profile Validation ===\n"
         )
         assert stdout.count(f"Validator: kb-bootstrap {kb_bootstrap.__version__}") == 1
         for section in (

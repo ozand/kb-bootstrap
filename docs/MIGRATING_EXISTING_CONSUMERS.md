@@ -134,6 +134,19 @@ reads arbitrary resources, or automatically repairs content. Keep backups and
 versioned records only under the consumer owner's retention policy; do not place raw
 corpus material, credentials, or private payloads in reports or migration receipts.
 
+## Moving to the OKF v0.3 profile
+
+Nothing is migrated or rewritten automatically. After upgrading, run `kb-bootstrap validate` on an owner-authorized checkout and review:
+
+- warnings `resolves only from the bundle root`: OKF v0.3 resolves a path from the containing file, so add a leading `/`;
+- warnings `not a concept`: check that no intended concept lost or mistyped its `type`;
+- dead links now found in reference-style links;
+- tools that read `export-graph` output: accept `"version": 2`;
+- scripts that match the report header `Canonical OKF v0.2 Profile Validation`;
+- trust decisions: count only current `verified` events.
+
+Declare `okf_version: "0.3"` in the root `index.md` only after root-relative paths have a leading `/`. To roll back, reinstall the previous kb-bootstrap version and revert reviewed edits.
+
 ## Rollback and failure handling
 
 - If `doctor` fails, change nothing; correct repository/default configuration first.

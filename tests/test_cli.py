@@ -419,7 +419,7 @@ class CliTests(unittest.TestCase):
             root = Path(directory)
             self.run_cli("--target", directory, "--type", "single")
             (root / "kb/invalid.md").write_text(
-                "---\ntitle: Missing type\nstatus: active\n---\n",
+                "---\ntype: Concept\ntitle: [wrong]\n---\n",
                 encoding="utf-8",
             )
 

@@ -47,7 +47,7 @@ class DocumentRoleMatrixTests(unittest.TestCase):
     def test_role_membership_and_workflow_state(self):
         cases = (
             ('research/study.md', CONCEPT, True, True, True, False),
-            ('research/brief.md', '---\ntype: Research\nstatus: in-progress\n---\nquartzmarker\n', False, True, False, False),
+            ('research/brief.md', '---\ntype: Research\nstatus: in-progress\n---\nquartzmarker\n', True, True, True, False),
             ('raw/capture.md', 'quartzmarker', True, False, False, False),
             ('lessons/lesson.md', 'quartzmarker', True, False, False, False),
             ('index.md', '# quartzmarker\n', True, True, True, False),
@@ -70,7 +70,7 @@ class DocumentRoleMatrixTests(unittest.TestCase):
                         self.assertEqual(name in archive.namelist(), bundle_member)
                 else:
                     self.assertEqual((data, bundle), (b'', b''))
-                    self.assertIn('status must be draft, stable, or deprecated', reports)
+                    self.assertIn('type', reports)
 
     def test_generated_research_workflow_role_boundaries(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,7 +103,7 @@ class DocumentRoleMatrixTests(unittest.TestCase):
             before = {p.relative_to(root).as_posix(): p.read_bytes()
                       for p in root.rglob('*') if p.is_file()}
             profile, profile_ok = validate_canonical_profile(root)
-            _, legacy_profile_ok = self.validate_canonical_profile_with_old_brief(root, brief)
+            old_report, old_profile_ok = self.validate_canonical_profile_with_old_brief(root, brief)
             _, lint_validation_ok = validate(root)
             graph = analyze_graph(root)[0]
             lint_ok = lint_validation_ok
@@ -115,7 +115,8 @@ class DocumentRoleMatrixTests(unittest.TestCase):
                      for p in root.rglob('*') if p.is_file()}
 
             self.assertTrue(profile_ok, profile)
-            self.assertFalse(legacy_profile_ok)
+            self.assertTrue(old_profile_ok, old_report)
+            self.assertIn('not treated as stable', old_report)
             self.assertTrue(lint_ok)
             self.assertIn(generated_path, graph.nodes)
             self.assertIn(report.relative_to(root).as_posix(), graph.nodes)

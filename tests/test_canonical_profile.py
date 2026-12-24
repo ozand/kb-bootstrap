@@ -56,7 +56,7 @@ class CanonicalProfileTests(unittest.TestCase):
             self.assertIn("unknown types and additional metadata are accepted", first)
             self.assertEqual(concept.read_bytes(), original)
 
-    def test_missing_empty_or_non_string_type_fails(self):
+    def test_missing_empty_or_non_string_type_is_not_a_concept(self):
         fixtures = (
             "---\ntitle: Missing\n---\n",
             "---\ntype: '   '\n---\n",
@@ -65,16 +65,16 @@ class CanonicalProfileTests(unittest.TestCase):
         for content in fixtures:
             with self.subTest(content=content), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                self.write(root, "invalid.md", content)
+                self.write(root, "draft.md", content)
 
                 report, valid = validate_canonical_profile(root)
 
-                self.assertFalse(valid)
-                self.assertIn("type must be a non-empty string", report)
+                self.assertTrue(valid)
+                self.assertIn("Concept files: 0", report)
+                self.assertIn("draft.md: not a concept (no type); skipped", report)
 
     def test_malformed_frontmatter_fails_deterministically(self):
         fixtures = (
-            ("# No frontmatter\n", "missing exact YAML frontmatter"),
             ("---\ntype: Concept\n---oops\n", "missing exact YAML frontmatter"),
             ("---\ntype: [broken\n---\n", "frontmatter is invalid YAML"),
             ("---\n- type\n---\n", "frontmatter must be a mapping"),
@@ -115,14 +115,8 @@ class CanonicalProfileTests(unittest.TestCase):
             "title": "---\ntype: Concept\ntitle: [wrong]\n---\n",
             "description": "---\ntype: Concept\ndescription: [wrong]\n---\n",
             "tags": "---\ntype: Concept\ntags: [valid, [wrong]]\n---\n",
-            "status-active": "---\ntype: Concept\nstatus: active\n---\n",
             "status-list": "---\ntype: Concept\nstatus: [stable]\n---\n",
             "status-map": "---\ntype: Concept\nstatus: {value: stable}\n---\n",
-            "title-null": "---\ntype: Concept\ntitle: null\n---\n",
-            "description-null": "---\ntype: Concept\ndescription: null\n---\n",
-            "tags-null": "---\ntype: Concept\ntags: null\n---\n",
-            "status-null": "---\ntype: Concept\nstatus: null\n---\n",
-            "status-number": "---\ntype: Concept\nstatus: 1\n---\n",
         }
         for field, content in invalid.items():
             with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:

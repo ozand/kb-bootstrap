@@ -6,10 +6,12 @@ import os
 import re
 from pathlib import Path
 from typing import Iterable, List, Optional, Set, Tuple, Union
+from urllib.parse import unquote
 
 import networkx as nx
 
-from .canonical_profile import RESERVED_FILENAMES, _traverses_symlink
+from .canonical_profile import RESERVED_FILENAMES, _frontmatter, _traverses_symlink
+from .okf_paths import is_path, path_fields, reference_link_targets, resolve
 from .markdown_fences import without_fenced_code
 
 
@@ -55,6 +57,7 @@ def _target_path(
         or ENCODED_UNSAFE_PATTERN.search(link)
     ):
         return None, "[unsafe link target]"
+    link = unquote(link)
     candidate = base_path / link.lstrip("/") if link.startswith("/") else source.parent / link
     normalized = Path(os.path.normpath(str(candidate)))
     try:
@@ -94,9 +97,10 @@ def analyze_graph(
             continue
         dirs[:] = [
             directory for directory in dirs
-            if directory.casefold() not in ignored or directory.casefold() in evidence_dirs
+            if not directory.startswith(".")
+            and (directory.casefold() not in ignored or directory.casefold() in evidence_dirs)
         ]
-        for filename in files:
+        for filename in (name for name in files if not name.startswith(".")):
             if not filename.casefold().endswith(".md"):
                 continue
             absolute = Path(root) / filename
@@ -116,7 +120,13 @@ def analyze_graph(
         except (OSError, UnicodeError):
             invalid_targets.add("[unreadable source path]")
             continue
-        for link in LINK_PATTERN.findall(_without_fenced_code(content)):
+        visible = _without_fenced_code(content)
+        links = LINK_PATTERN.findall(visible)
+        for destination in reference_link_targets(visible):
+            path = destination.strip("<>").split("#", 1)[0]
+            if path.casefold().endswith(".md"):
+                links.append(path)
+        for link in links:
             # Classify URIs lexically: never fetch or probe them as local paths.
             # Preserve existing rejection of drive paths, backslashes and NULs.
             if (
@@ -148,6 +158,19 @@ def analyze_graph(
                 invalid_targets.add(target)
                 continue
             if target != relative:
+                graph.add_edge(relative, target)
+
+    # Path fields that resolve to a concept are edges too; they never create dead links.
+    for absolute, relative in markdown_files:
+        if relative not in eligible_targets:
+            continue
+        metadata, error = _frontmatter(absolute)
+        if error:
+            continue
+        source_dir = relative.rpartition("/")[0]
+        for _, value in path_fields(metadata):
+            target = resolve(value, source_dir) if is_path(value) else None
+            if target in eligible_targets and target != relative:
                 graph.add_edge(relative, target)
 
     graph.graph["invalid_targets"] = invalid_targets

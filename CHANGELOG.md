@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### OKF v0.3 (ADR-057, Proposed)
+
+- Validation, graph check and publication follow OKF v0.3: tolerated forms are accepted or warned, paths resolve from the containing file, path fields and reference-style links are graph edges, and the root index may declare `okf_version: "0.3"`.
+- Consumer-visible changes: `export-graph` writes `version: 2`; the report header says `v0.3`; broken reference-style links now fail; a file without `type` is a warning instead of an error.
+
 ### Additive local core validation
 
 - Add `validate-core --dir ... --now ...` for existing local profile, provenance and graph checks without QMD declaration requirements. Legacy `validate` and initialization remain unchanged; core success is not retrieval or publication readiness.

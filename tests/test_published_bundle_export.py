@@ -71,7 +71,7 @@ class PublishedBundleTests(unittest.TestCase):
             write(root, "log.md", "## 2026-09-20\n## 2026-09-21\n")
             _, report, valid = build_published_bundle(root)
             self.assertTrue(valid)
-            self.assertIn("WARNING: index.md: root index has unknown metadata", report)
+            self.assertNotIn("WARNING: index.md", report)
             self.assertIn("WARNING: log.md: log dates are not newest-first", report)
 
     def test_index_readability_warning_ignores_fenced_lines(self):

@@ -12,7 +12,15 @@ from urllib.parse import unquote, unquote_to_bytes, urlsplit
 import yaml
 from yaml.constructor import ConstructorError
 
-from .canonical_profile import VALID_STATUSES, _concept_files, _traverses_symlink
+from .canonical_profile import (
+    NO_FRONTMATTER,
+    VALID_STATUSES,
+    _concept_files,
+    _traverses_symlink,
+    is_empty,
+    not_a_concept_reason,
+)
+from .okf_paths import declared_version, exists_inside, is_path, path_fields, resolve
 
 MAX_TIMESTAMP_LENGTH = 128
 TIMESTAMP_PATTERN = re.compile(
@@ -23,7 +31,11 @@ TIMESTAMP_PATTERN = re.compile(
 )
 DRIVE_PATTERN = re.compile(r"^[A-Za-z]:[/\\]")
 INVALID_PERCENT_PATTERN = re.compile(r"%(?![0-9A-Fa-f]{2})")
-RELATIVE_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]*$")
+DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SCHEME_ACTOR_PATTERN = re.compile(r"^(?P<scheme>[A-Za-z][A-Za-z0-9+._-]+):[^\s/\\][^\s\\]*$")
+PROSE_URI_PATTERN = re.compile(r"^(?:[A-Za-z]:|[A-Za-z][A-Za-z0-9+.-]*:\S)")
+UNSAFE_ACTOR_ID_PATTERN = re.compile(r"//|:/|:[^@]*@")
+URI_SCHEMES = {"data", "file", "ftp", "http", "https", "mailto", "ssh", "tel", "urn"}
 CREDENTIAL_WORD_PATTERN = re.compile(
     r"(?i)(token|password|secret|api[_-]?key|authorization)\s*[:=]"
 )
@@ -131,6 +143,28 @@ def _safe_actor(value: object) -> bool:
     )
 
 
+def parse_metadata_timestamp(value: object) -> Optional[Fraction]:
+    """Frontmatter timestamps also accept a date: the start of that day in UTC."""
+    if isinstance(value, str) and DATE_PATTERN.fullmatch(value):
+        return parse_timestamp(value + "T00:00:00Z")
+    return parse_timestamp(value)
+
+
+def _safe_okf_actor(value: object) -> bool:
+    """The shared actor rule plus any non-URI OKF ``<scheme>:<id>``."""
+    if not isinstance(value, str) or len(value) > 256 or CREDENTIAL_WORD_PATTERN.search(value):
+        return False
+    if _safe_actor(value):
+        return True
+    match = SCHEME_ACTOR_PATTERN.fullmatch(value)
+    return bool(
+        match
+        and value.isprintable()
+        and match.group("scheme").lower() not in URI_SCHEMES
+        and not UNSAFE_ACTOR_ID_PATTERN.search(value)
+    )
+
+
 def _safe_path_segment(segment: str) -> bool:
     if INVALID_PERCENT_PATTERN.search(segment):
         return False
@@ -142,7 +176,9 @@ def _safe_path_segment(segment: str) -> bool:
         return False
     if "/" in decoded or "\\" in decoded or decoded in {".", ".."}:
         return False
-    return bool(RELATIVE_SEGMENT_PATTERN.fullmatch(decoded))
+    if not decoded or decoded[0] in ".~" or any(character in "%:?#" for character in decoded):
+        return False
+    return decoded.isprintable()
 
 
 def _safe_scope(value: str) -> bool:
@@ -154,7 +190,7 @@ def _safe_scope(value: str) -> bool:
     )
 
 
-def _safe_resource(value: object) -> bool:
+def _safe_resource(value: object, source_dir: str = "") -> bool:
     if not isinstance(value, str) or not value:
         return False
     if value.startswith("scope:"):
@@ -163,8 +199,15 @@ def _safe_resource(value: object) -> bool:
         return False
     if any(ord(character) < 32 or ord(character) == 127 for character in value):
         return False
-    if any(character.isspace() for character in value):
+    if CREDENTIAL_WORD_PATTERN.search(unquote(value)):
         return False
+    if any(character.isspace() for character in value):
+        if PROSE_URI_PATTERN.match(value):
+            return False
+        # Prose without path separators is a scope descriptor, not a path.
+        if "/" in value or "\\" in value or CREDENTIAL_WORD_PATTERN.search(value):
+            return False
+        return value == value.strip() and value.isprintable()
     if DRIVE_PATTERN.match(value):
         return False
     if CREDENTIAL_WORD_PATTERN.search(value) or INVALID_PERCENT_PATTERN.search(value):
@@ -203,12 +246,19 @@ def _safe_resource(value: object) -> bool:
         return False
     bundle_root = value.startswith("/")
     reference = value[1:] if bundle_root else value
-    if not bundle_root and reference.startswith("./"):
-        reference = reference[2:]
-    parts = reference.split("/")
-    if any(part == "" or not _safe_path_segment(part) for part in parts):
-        return False
-    return True
+    stack = [] if bundle_root else [part for part in source_dir.split("/") if part]
+    for part in reference.split("/"):
+        if part == ".":
+            continue
+        if part == "..":
+            if not stack:
+                return False
+            stack.pop()
+        elif not part or not _safe_path_segment(part):
+            return False
+        else:
+            stack.append(part)
+    return bool(stack)
 
 
 def _frontmatter_native(path: Path) -> Tuple[Dict[str, object], str]:
@@ -219,11 +269,11 @@ def _frontmatter_native(path: Path) -> Tuple[Dict[str, object], str]:
     except (OSError, UnicodeError):
         return {}, "cannot read UTF-8 Markdown"
     if not lines or lines[0] != "---":
-        return {}, "missing exact YAML frontmatter"
+        return {}, NO_FRONTMATTER
     try:
         end = lines.index("---", 1)
     except ValueError:
-        return {}, "missing exact YAML frontmatter"
+        return {}, "unclosed YAML frontmatter"
     try:
         parsed = yaml.load("\n".join(lines[1:end]), Loader=_ProvenanceLoader)
     except yaml.YAMLError:
@@ -233,31 +283,48 @@ def _frontmatter_native(path: Path) -> Tuple[Dict[str, object], str]:
     return parsed, ""
 
 
-def _generated_errors(value: object) -> List[str]:
+Findings = Tuple[List[str], List[str]]  # (errors, warnings)
+
+
+def _as_list(value: object) -> list:
+    return value if isinstance(value, list) else [value]
+
+
+def _generated_findings(value: object) -> Findings:
     if not isinstance(value, dict):
-        return ["generated must be a mapping"]
+        return ["generated must be a mapping"], []
     errors: List[str] = []
-    if not _safe_actor(value.get("by")):
-        errors.append("generated.by is missing or unsafe")
-    if "at" in value and parse_timestamp(value.get("at")) is None:
-        errors.append("generated.at must be an offset-aware timestamp")
-    return errors
+    warnings: List[str] = []
+    if is_empty(value.get("by")):
+        warnings.append("generated.by is missing")
+    elif not _safe_okf_actor(value.get("by")):
+        errors.append("generated.by is unsafe")
+    if not is_empty(value.get("at")) and parse_metadata_timestamp(value.get("at")) is None:
+        errors.append("generated.at must be a date or an offset-aware timestamp")
+    return errors, warnings
 
 
-def _verified_errors(value: object) -> List[str]:
-    events = [value] if isinstance(value, dict) else value
-    if not isinstance(events, list):
-        return ["verified must be a mapping or list"]
+def _verified_findings(value: object) -> Findings:
     errors: List[str] = []
-    for position, event in enumerate(events, start=1):
+    warnings: List[str] = []
+    for position, event in enumerate(_as_list(value), start=1):
+        label = f"verified event {position}"
         if not isinstance(event, dict):
-            errors.append(f"verified event {position} must be a mapping")
+            if isinstance(event, (dict, list)) or (
+                isinstance(event, str) and event and not _safe_okf_actor(event)
+            ):
+                errors.append(f"{label} is unsafe")
+            else:
+                warnings.append(f"{label} is not a mapping; ignored")
             continue
-        if not _safe_actor(event.get("by")):
-            errors.append(f"verified event {position}.by is missing or unsafe")
-        if parse_timestamp(event.get("at")) is None:
-            errors.append(f"verified event {position}.at must be an offset-aware timestamp")
-    return errors
+        for key in ("by", "at"):
+            if is_empty(event.get(key)):
+                warnings.append(f"{label}.{key} is missing; event ignored")
+        if not is_empty(event.get("by")) and not _safe_okf_actor(event.get("by")):
+            errors.append(f"{label}.by is unsafe")
+        if not is_empty(event.get("at")) and parse_metadata_timestamp(event.get("at")) is None:
+            errors.append(f"{label}.at must be a date or an offset-aware timestamp")
+    return errors, warnings
 
 
 def _usage_window_errors(value: object, field: str) -> List[str]:
@@ -266,9 +333,9 @@ def _usage_window_errors(value: object, field: str) -> List[str]:
     errors: List[str] = []
     bounds: Dict[str, Fraction] = {}
     for bound in ("from", "to"):
-        timestamp = parse_timestamp(value.get(bound))
+        timestamp = parse_metadata_timestamp(value.get(bound))
         if timestamp is None:
-            errors.append(f"{field}.{bound} must be an offset-aware timestamp")
+            errors.append(f"{field}.{bound} must be a date or an offset-aware timestamp")
         else:
             bounds[bound] = timestamp
     if len(bounds) == 2 and bounds["from"] > bounds["to"]:
@@ -276,25 +343,55 @@ def _usage_window_errors(value: object, field: str) -> List[str]:
     return errors
 
 
-def _sources_errors(value: object) -> List[str]:
-    if not isinstance(value, list):
-        return ["sources must be a list"]
+def _sources_findings(value: object, source_dir: str) -> Findings:
     errors: List[str] = []
-    for position, source in enumerate(value, start=1):
+    warnings: List[str] = []
+    for position, source in enumerate(_as_list(value), start=1):
+        label = f"source {position}"
         if not isinstance(source, dict):
-            errors.append(
-                f"source {position} must be a mapping; use a resource key, e.g. {{resource: docs/source.md}}"
-            )
+            if isinstance(source, list) or (
+                isinstance(source, str) and source and not _safe_resource(source, source_dir)
+            ):
+                errors.append(f"{label} is unsafe")
+            else:
+                warnings.append(
+                    f"{label} must be a mapping; ignored; use a resource key, e.g. {{resource: /docs/source.md}}"
+                )
             continue
-        if not _safe_resource(source.get("resource")):
-            errors.append(f"source {position}.resource is missing or unsafe")
-        if "author" in source and not _safe_actor(source["author"]):
-            errors.append(f"source {position}.author is unsafe")
-        if "last_modified" in source and parse_timestamp(source["last_modified"]) is None:
-            errors.append(f"source {position}.last_modified must be an offset-aware timestamp")
-        if "usage_window" in source:
-            errors.extend(_usage_window_errors(source["usage_window"], f"source {position}.usage_window"))
-    return errors
+        if is_empty(source.get("resource")):
+            warnings.append(f"{label}.resource is missing; entry ignored")
+        elif not _safe_resource(source.get("resource"), source_dir):
+            errors.append(f"{label}.resource is unsafe")
+        if not is_empty(source.get("author")) and not _safe_okf_actor(source["author"]):
+            errors.append(f"{label}.author is unsafe")
+        if not is_empty(source.get("last_modified")) and parse_metadata_timestamp(source["last_modified"]) is None:
+            errors.append(f"{label}.last_modified must be a date or an offset-aware timestamp")
+        if not is_empty(source.get("usage_window")):
+            errors.extend(_usage_window_errors(source["usage_window"], f"{label}.usage_window"))
+    return errors, warnings
+
+
+def _path_warnings(
+    root: Path, metadata: Dict[str, object], source_dir: str, version: Optional[str]
+) -> List[str]:
+    """Report path fields that do not resolve; never open them or echo values."""
+    warnings: List[str] = []
+    for label, value in path_fields(metadata):
+        if not is_path(value):
+            continue
+        target = resolve(value, source_dir)
+        if exists_inside(root, target):
+            continue
+        if not value.startswith("/") and exists_inside(root, resolve(value, "")):
+            fallback = " (v0.2 fallback)" if version in (None, "0.1", "0.2") else ""
+            warnings.append(f"{label} resolves only from the bundle root{fallback}; write a leading /")
+        elif target is None:
+            warnings.append(f"{label} points outside the bundle or is unsafe")
+        else:
+            warnings.append(f"{label} does not resolve")
+    if not is_empty(metadata.get("superseded_by")) and metadata.get("status") != "deprecated":
+        warnings.append("superseded_by has no meaning without status: deprecated")
+    return warnings
 
 
 def validate_canonical_provenance(
@@ -332,49 +429,67 @@ def validate_canonical_provenance(
         "freshness_invalid": 0,
     }
 
+    warnings: List[str] = []
+    concept_count = 0
+    version = declared_version(root)
     for concept in concept_files:
         relative = concept.relative_to(root).as_posix()
+        source_dir = relative.rpartition("/")[0]
         metadata, frontmatter_error = _frontmatter_native(concept)
+        # Non-concepts are reported by the canonical profile section.
+        if frontmatter_error == NO_FRONTMATTER:
+            continue
         if frontmatter_error:
+            concept_count += 1
             errors.append(f"{relative}: {frontmatter_error}")
             errors.append(f"{relative}: provenance fields are unavailable")
             counts["freshness_invalid"] += 1
             continue
+        if not_a_concept_reason(metadata):
+            continue
+        concept_count += 1
+        warnings.extend(
+            f"{relative}: {warning}"
+            for warning in _path_warnings(root, metadata, source_dir, version)
+        )
 
-        if "usage_window" in metadata:
+        if not is_empty(metadata.get("usage_window")):
             errors.extend(
                 f"{relative}: {error}"
                 for error in _usage_window_errors(metadata["usage_window"], "usage_window")
             )
 
         status = metadata.get("status")
-        if "status" in metadata and (
-            not isinstance(status, str) or status not in VALID_STATUSES
-        ):
-            errors.append(f"{relative}: status must be draft, stable, or deprecated")
+        if not is_empty(status):
+            if isinstance(status, (dict, list)):
+                errors.append(f"{relative}: status must be draft, stable, or deprecated")
+            elif status not in VALID_STATUSES:
+                warnings.append(f"{relative}: status is not draft, stable, or deprecated; not treated as stable")
 
-        for field, validator in (
-            ("generated", _generated_errors),
-            ("verified", _verified_errors),
-            ("sources", _sources_errors),
-        ):
-            if field not in metadata:
+        for field in ("generated", "verified", "sources"):
+            if is_empty(metadata.get(field)):
                 counts[f"{field}_absent"] += 1
                 continue
-            field_errors = validator(metadata[field])
+            if field == "generated":
+                field_errors, field_warnings = _generated_findings(metadata[field])
+            elif field == "verified":
+                field_errors, field_warnings = _verified_findings(metadata[field])
+            else:
+                field_errors, field_warnings = _sources_findings(metadata[field], source_dir)
+            warnings.extend(f"{relative}: {warning}" for warning in field_warnings)
             if field_errors:
                 counts[f"{field}_invalid"] += 1
                 errors.extend(f"{relative}: {error}" for error in field_errors)
             else:
                 counts[f"{field}_present"] += 1
 
-        if "stale_after" not in metadata:
+        if is_empty(metadata.get("stale_after")):
             counts["unknown"] += 1
             continue
-        stale_after = parse_timestamp(metadata.get("stale_after"))
+        stale_after = parse_metadata_timestamp(metadata.get("stale_after"))
         if stale_after is None:
             counts["freshness_invalid"] += 1
-            errors.append(f"{relative}: stale_after must be an offset-aware timestamp")
+            errors.append(f"{relative}: stale_after must be a date or an offset-aware timestamp")
         elif explicit_now is None:
             counts["unknown"] += 1
         elif explicit_now < stale_after:
@@ -385,7 +500,7 @@ def validate_canonical_provenance(
     errors.sort()
     lines = [
         "=== Canonical Provenance/Freshness Profile ===",
-        f"Concept files: {len(concept_files)}",
+        f"Concept files: {concept_count}",
         (
             "Generated: "
             f"present={counts['generated_present']} "
@@ -416,5 +531,8 @@ def validate_canonical_provenance(
         lines.extend(f"   - {error}" for error in errors)
     else:
         lines.append("ERRORS: 0")
+    if warnings:
+        lines.append(f"WARNINGS ({len(warnings)}):")
+        lines.extend(f"   - {warning}" for warning in sorted(warnings))
     lines.append("Source mutation: no")
     return "\n".join(lines), not errors

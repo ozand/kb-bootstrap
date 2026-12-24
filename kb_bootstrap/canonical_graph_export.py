@@ -11,13 +11,17 @@ from typing import Dict, List, NamedTuple, Optional, Set, Tuple, Union
 from urllib.parse import unquote, urlsplit
 
 from .canonical_profile import (
+    NO_FRONTMATTER,
     _StringScalarLoader,
     _concept_files,
+    _frontmatter,
+    not_a_concept_reason,
     _traverses_symlink,
     canonical_metadata_errors,
     validate_canonical_profile,
 )
 from .markdown_fences import without_fenced_code
+from .okf_paths import is_path, path_fields, reference_link_targets, resolve
 
 import yaml
 
@@ -28,13 +32,14 @@ ENCODED_UNSAFE_PATTERN = re.compile(
 )
 DRIVE_PATTERN = re.compile(r"^[A-Za-z]:[/\\]")
 ARTIFACT_SCHEMA = "kb-bootstrap.canonical-graph"
-ARTIFACT_PROFILE = "kb-bootstrap.okf-v0.2-minimal"
+ARTIFACT_PROFILE = "kb-bootstrap.okf-v0.3-minimal"
 
 
 class _Document(NamedTuple):
     content: bytes
     frontmatter: str
     body: str
+    metadata: Dict[str, object]
 
 
 def _identity(path: Path) -> Tuple[int, int]:
@@ -84,7 +89,7 @@ def _read_document(path: Path) -> Tuple[Optional[_Document], str]:
     metadata_errors = canonical_metadata_errors(metadata)
     if metadata_errors:
         return None, metadata_errors[0]
-    return _Document(content, frontmatter, "\n".join(lines[end + 1 :])), ""
+    return _Document(content, frontmatter, "\n".join(lines[end + 1 :]), metadata), ""
 
 
 def _relative_input(
@@ -150,6 +155,7 @@ def _link_destinations(body: str) -> Tuple[List[str], List[str]]:
         )
         if local_candidate.casefold().split("#", 1)[0].endswith(".md"):
             errors.append("malformed local Markdown link")
+    destinations.extend(reference_link_targets(visible_body))
     return destinations, errors
 
 
@@ -158,6 +164,7 @@ def _local_target(
     source: str,
     canonical_root: Path,
     node_paths: Set[str],
+    non_concepts: Set[str],
 ) -> Tuple[Optional[Tuple[str, Optional[str]]], str]:
     destination = raw[1:-1] if raw.startswith("<") and raw.endswith(">") else raw
     if not destination or destination.startswith("#"):
@@ -194,6 +201,8 @@ def _local_target(
         relative = resolved.relative_to(canonical_root).as_posix()
     except ValueError:
         return None, "local link target escapes the canonical root"
+    if relative in non_concepts:
+        return None, ""  # Valid link, but not a graph edge (section 6.1).
     if relative not in node_paths:
         return None, "local Markdown link target is not an exported concept"
     fragment = parsed.fragment if parsed.fragment else None
@@ -218,8 +227,13 @@ def build_canonical_graph(
         return b"", "\n".join(lines), False
 
     documents: Dict[str, _Document] = {}
+    non_concepts: Set[str] = set()
     for concept in concept_files:
         relative = concept.relative_to(root.resolve()).as_posix()
+        metadata, reason = _frontmatter(concept)
+        if reason == NO_FRONTMATTER or (not reason and not_a_concept_reason(metadata)):
+            non_concepts.add(relative)
+            continue
         document, error = _read_document(concept)
         if error or document is None:
             return b"", f"RESULT: BLOCKED ({relative}: {error})", False
@@ -236,11 +250,18 @@ def build_canonical_graph(
         raw_targets, syntax_errors = _link_destinations(documents[source].body)
         errors.extend(f"{source}: {error}" for error in syntax_errors)
         for raw_target in raw_targets:
-            target, error = _local_target(raw_target, source, root.resolve(), node_paths)
+            target, error = _local_target(
+                raw_target, source, root.resolve(), node_paths, non_concepts
+            )
             if error:
                 errors.append(f"{source}: {error}")
             elif target is not None:
                 edge_values.add((source, target[0], target[1]))
+        source_dir = source.rpartition("/")[0]
+        for _, value in path_fields(documents[source].metadata):
+            field_target = resolve(value, source_dir) if is_path(value) else None
+            if field_target in node_paths and field_target != source:
+                edge_values.add((source, field_target, None))
     if errors:
         errors.sort()
         lines = [f"RESULT: BLOCKED ({len(errors)} link error(s))"]
@@ -256,7 +277,7 @@ def build_canonical_graph(
     ]
     artifact = {
         "schema": ARTIFACT_SCHEMA,
-        "version": 1,
+        "version": 2,
         "profile": ARTIFACT_PROFILE,
         "nodes": nodes,
         "edges": edges,

@@ -455,7 +455,7 @@ def main():
         print(provenance_report)
         print()
         print("=== kb-bootstrap Graph Integrity Extension ===")
-        print("Dead links fail this local check even though OKF v0.2 tolerates them.")
+        print("Dead links fail this local check even though OKF tolerates them.")
         print(graph_report)
         print()
         if args.command == "validate-core":

@@ -187,7 +187,7 @@ class CanonicalGraphExportTests(unittest.TestCase):
             project = Path(directory)
             kb = project / "kb"
             kb.mkdir()
-            (kb / "bad.md").write_text("---\ntitle: Missing type\n---\n", encoding="utf-8")
+            (kb / "bad.md").write_text("---\ntype: Concept\ntitle: [wrong]\n---\n", encoding="utf-8")
 
             report, valid = write_canonical_graph(project, "kb", "graph.json")
 

@@ -9,13 +9,15 @@ kb-bootstrap export-graph \
   --output canonical-graph.json
 ```
 
-## Schema version 1
+## Schema version 2
+
+Version 2 has the same object shape as version 1 but a wider edge set: path fields and reference-style links are edges. Consumers that accept only `"version": 1` must be updated.
 
 ```json
 {
   "schema": "kb-bootstrap.canonical-graph",
-  "version": 1,
-  "profile": "kb-bootstrap.okf-v0.2-minimal",
+  "version": 2,
+  "profile": "kb-bootstrap.okf-v0.3-minimal",
   "nodes": [
     {
       "path": "architecture/overview.md",
@@ -38,9 +40,9 @@ JSON is UTF-8, uses two-space indentation, keeps Unicode, includes no non-finite
 
 ## Canonical boundary
 
-Nodes use the [canonical OKF v0.2 profile](OKF_V0_2_CANONICAL_PROFILE.md):
+Nodes use the [canonical OKF v0.3 profile](OKF_V0_3_CANONICAL_PROFILE.md):
 
-- ordinary canonical `.md` concepts only;
+- ordinary canonical `.md` concepts only; other Markdown and dot-prefixed paths are skipped, and links to them give no edge;
 - case-insensitive `raw`/`lessons` directories excluded;
 - case-insensitive `index.md`/`log.md` excluded at every level;
 - static symlink roots/directories/files rejected;
@@ -50,14 +52,14 @@ Each node stores the exact frontmatter payload between the `---` delimiters, nor
 
 ## Link grammar
 
-Version 1 exports standard inline Markdown links to local `.md` concepts:
+The export reads inline and used reference-style Markdown links to local `.md` concepts, plus path fields that resolve to a concept (no fragment):
 
 - relative paths resolve from the source document;
 - `/path.md` resolves from the canonical root;
 - optional `#fragment` is stored separately without `#`, exactly as authored and without percent decoding; an empty trailing `#` becomes `null`;
 - exact duplicate source/target/fragment edges are de-duplicated.
 
-External schemes, protocol-relative links, fragment-only links, non-Markdown links, inline/fenced code references, image syntax, and unsupported valid inline-link forms are ignored. Version 1 supports angle-bracket destinations and unquoted whitespace-free bare paths; use angle brackets for local paths containing spaces or parentheses. A recognized local-looking `.md` opener with unterminated destination or title syntax blocks as malformed rather than silently dropping an edge. Local Markdown links with queries, missing/non-exported targets, absolute filesystem paths, backslashes, NULs, encoded separators/traversal, escapes outside the canonical root, or symlink targets block the export. The error report contains only relative source names and categories.
+External schemes, protocol-relative links, fragment-only links, non-Markdown links, inline/fenced code references, image syntax, and unsupported valid inline-link forms are ignored. Inline links support angle-bracket destinations and unquoted whitespace-free bare paths; use angle brackets for local paths containing spaces or parentheses. A recognized local-looking `.md` opener with unterminated destination or title syntax blocks as malformed rather than silently dropping an edge. Local Markdown links with queries, missing/non-exported targets, absolute filesystem paths, backslashes, NULs, encoded separators/traversal, escapes outside the canonical root, or symlink targets block the export. The error report contains only relative source names and categories.
 
 This is a deliberately bounded link grammar, not a complete CommonMark parser.
 

@@ -27,7 +27,7 @@ Before claiming a committed article or framework update complete, run `kb-bootst
 ## Rules for Extraction
 
 1. **No Hallucination:** Only extract claims that are explicitly stated in the `raw/` files. Do not invent features or guess compatibility.
-2. **OKF Format:** All generated wiki concept files MUST follow the kb-bootstrap canonical OKF v0.2 profile. `type` is the only always-required OKF key; unknown types and additional human-authored keys are allowed.
+2. **OKF Format:** All generated wiki concept files MUST follow the kb-bootstrap canonical OKF v0.3 profile. `type` is the only always-required OKF key; unknown types and additional human-authored keys are allowed.
 3. **Location:** Save the generated files in the canonical knowledge root (e.g., `kb/overview.md` or `kb/apps/<app>/overview.md`), NEVER in `raw/`.
 
 ## OKF Markdown Template
@@ -63,7 +63,7 @@ Brief description of the concept or component.
 - [Raw Source Name](./raw/<source_file>.md)
 ```
 
-`type` must be a non-empty string. `title`, `description`, `tags`, and `status` are recommended generated defaults. When present, `tags` is a list of strings and `status` is `draft`, `stable`, or `deprecated`. `generated`, `sources`, and `stale_after` are optional: include them only from verified sanitized evidence, use timestamps with an explicit UTC offset, never invent a producer/source/cutoff, and never fetch a source during validation. `verified` may be added only for an actual confirmation event and requires `by` plus an offset-aware `at`. Preserve unknown or human-authored frontmatter keys; do not normalize or delete them. `index.md` and `log.md` are reserved files rather than ordinary concepts. Project-local error lessons under `kb/lessons/` use their separate lesson schema and are not canonical OKF concepts.
+`type` must be a non-empty string. A path in frontmatter resolves from the file that contains it; start it with `/` to resolve from the knowledge root. A `verified` event counts toward trust only while it is newer than the latest content change. `title`, `description`, `tags`, and `status` are recommended generated defaults. When present, `tags` is a list of strings and `status` is `draft`, `stable`, or `deprecated`. `generated`, `sources`, and `stale_after` are optional: include them only from verified sanitized evidence, use a date or a timestamp with an explicit UTC offset, never invent a producer/source/cutoff, and never fetch a source during validation. `verified` may be added only for an actual confirmation event and requires `by` plus `at`. Preserve unknown or human-authored frontmatter keys; do not normalize or delete them. `index.md` and `log.md` are reserved files rather than ordinary concepts. Project-local error lessons under `kb/lessons/` use their separate lesson schema and are not canonical OKF concepts.
 
 ## Collection boundaries
 
